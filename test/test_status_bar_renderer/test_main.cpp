@@ -400,6 +400,10 @@ void test_four_forecasts_have_distinct_slots_in_both_orientations()
             TEST_ASSERT_TRUE(region_has_non_white(view, x + slot / 2, x + slot, 0, 20));
             TEST_ASSERT_TRUE(region_has_non_white(view, x + slot / 2, x + slot, 20, 40));
         }
+        content.forecast[0] = {};
+        TEST_ASSERT_TRUE(pf_display::render_status_bar(content, view));
+        TEST_ASSERT_FALSE(region_has_non_white(view, 4 * slot, 5 * slot, 0, 40));
+        TEST_ASSERT_TRUE(region_has_non_white(view, 5 * slot, 6 * slot, 0, 40));
     }
 }
 

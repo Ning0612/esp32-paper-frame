@@ -2,6 +2,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <atomic>
+#include <mutex>
 
 namespace pf_weather {
 
@@ -57,7 +59,43 @@ struct Observation {
     ForecastDay days[kForecastDays]{};
 };
 
-std::size_t first_future_day(const Observation& observation, std::uint32_t today);
+// Input dates are valid YYYYMMDD. Return 0..3 for tomorrow through day four,
+// or 4 for dates outside the displayed window.
+std::size_t forecast_slot(std::uint32_t today, std::uint32_t date);
+
+// One worker owns an attempt from loading NVS through publication. A settings
+// save cancels queued work and waits for a synchronous HTTPS call to drain
+// before clearing the snapshot and acknowledging the change. No flash or
+// WebUI configuration locks may be held while waiting for this boundary.
+class FetchGate {
+public:
+    template <class Attempt>
+    void fetch(Attempt attempt)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        attempt(revision_.load());
+    }
+
+    template <class Transfer>
+    bool transfer(std::uint32_t revision, Transfer perform)
+    {
+        if (revision != revision_.load()) return false;
+        perform();
+        return revision == revision_.load();
+    }
+
+    template <class Invalidate>
+    void change(Invalidate invalidate)
+    {
+        ++revision_;
+        std::lock_guard<std::mutex> lock(mutex_);
+        invalidate();
+    }
+
+private:
+    std::mutex mutex_;
+    std::atomic<std::uint32_t> revision_{0};
+};
 
 struct ParseResult {
     ParseError error = ParseError::none;

@@ -2266,6 +2266,7 @@
 
   $$(".nav-link[data-view]").forEach((link) => link.addEventListener("click", () => showView(link.dataset.view)));
   refreshDashboard.addEventListener("click", () => loadDashboard());
+  $("#weather-refresh").addEventListener("click", loadDashboard);
   imageSourceInput.addEventListener("change", () => {
     clearImageSourceDragState();
     void selectImageFile(imageSourceInput.files[0]);

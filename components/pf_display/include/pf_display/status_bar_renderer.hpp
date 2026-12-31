@@ -192,6 +192,7 @@ inline bool render_status_bar(
 
         for (std::size_t i = 0; i < content.forecast_count && i < 4U; ++i) {
             const auto& day = content.forecast[i];
+            if (day.icon == WeatherIconId::unknown) continue;
             const auto x = (4U + i) * slot;
             const auto size = scale == 3U ? 32U : 24U;
             draw_weather_icon(view, x, (40U - size) / 2U, day.icon, size);

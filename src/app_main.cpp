@@ -319,11 +319,11 @@ pf_display::StatusBarContent build_status_bar_content()
         content.icon_code[sizeof(content.icon_code) - 1U] = '\0';
         if (content.time_valid) {
             const auto today = content.year * 10000U + content.month * 100U + content.day;
-            const auto& observation = snapshot.weather.observation;
-            for (auto i = pf_weather::first_future_day(observation, today);
-                 i < pf_weather::kForecastDays && content.forecast_count < 4U; ++i) {
-                const auto& day = observation.days[i];
-                auto& slot = content.forecast[content.forecast_count++];
+            for (const auto& day : snapshot.weather.observation.days) {
+                const auto index = pf_weather::forecast_slot(today, day.date);
+                if (index >= 4U) continue;
+                content.forecast_count = index + 1U;
+                auto& slot = content.forecast[index];
                 slot.icon = pf_display::classify_icon_code(pf_weather::condition(day.code).icon);
                 slot.temperature = static_cast<int>(day.temperature);
                 slot.rain_percent = day.rain_percent;

@@ -171,6 +171,13 @@ bool integer(Reader& reader, int maximum, int& result)
     return true;
 }
 
+unsigned month_length(unsigned year, unsigned month)
+{
+    constexpr unsigned lengths[] = {31,28,31,30,31,30,31,31,30,31,30,31};
+    const bool leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    return lengths[month - 1] + (month == 2 && leap);
+}
+
 bool date(Reader& reader, std::uint32_t& result)
 {
     Text text;
@@ -185,9 +192,7 @@ bool date(Reader& reader, std::uint32_t& result)
     }
     const unsigned year = value / 10000, month = value / 100 % 100, day = value % 100;
     if (year == 0 || month == 0 || month > 12 || day == 0) return false;
-    constexpr unsigned lengths[] = {31,28,31,30,31,30,31,31,30,31,30,31};
-    const bool leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
-    if (day > lengths[month - 1] + (month == 2 && leap)) return false;
+    if (day > month_length(year, month)) return false;
     result = value;
     return true;
 }
@@ -249,11 +254,21 @@ bool forecast_url(char* output, std::size_t capacity, std::int32_t latitude_e6,
     return written > 0 && static_cast<std::size_t>(written) < capacity;
 }
 
-std::size_t first_future_day(const Observation& observation, std::uint32_t today)
+std::size_t forecast_slot(std::uint32_t today, std::uint32_t target)
 {
-    std::size_t i = 0;
-    while (i < kForecastDays && observation.days[i].date <= today) ++i;
-    return i;
+    unsigned year = today / 10000, month = today / 100 % 100, day = today % 100;
+    if (month == 0 || month > 12 || target <= today) return 4;
+    for (std::size_t i = 0; i < 4; ++i) {
+        if (++day > month_length(year, month)) {
+            day = 1;
+            if (++month > 12) {
+                ++year;
+                month = 1;
+            }
+        }
+        if (year * 10000 + month * 100 + day == target) return i;
+    }
+    return 4;
 }
 
 const char* to_string(const ParseError error)

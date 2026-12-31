@@ -37,6 +37,8 @@ public:
     // submission, since there is no periodic timer of its own -- see
     // ADR-0014.
     void request_immediate_refresh();
+    void settings_changed(bool enabled);
+    void timezone_changed(pf_runtime::RuntimeCoordinator& runtime, int minutes);
 
 private:
     static constexpr std::uint32_t kTaskStackWords = 6144U;
@@ -52,7 +54,8 @@ private:
 
     void task_main();
     void wait_for_time_sync();
-    void fetch_once();
+    void fetch_once(std::uint32_t revision);
+    void clear_cache(bool enabled);
     void apply_failure(pf_weather::Failure failure);
     void publish();
     void report_internet(bool reachable);
@@ -66,6 +69,7 @@ private:
     SemaphoreHandle_t wake_semaphore_ = nullptr;
     StaticSemaphore_t wake_semaphore_control_{};
 
+    FetchGate gate_;
     pf_weather::Cache cache_{};
     char cached_units_[pf_weather::kUnitsCapacity]{};
     char response_buffer_[kResponseBufferCapacity]{};

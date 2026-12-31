@@ -1061,9 +1061,9 @@ esp_err_t process_carousel_config(
     pf_config::parse_timezone_offset_minutes(
         candidate.timezone,
         timezone_offset_minutes);
-    pf_runtime::coordinator().update_timezone_offset(timezone_offset_minutes);
     if (timezone_changed) {
-        pf_weather::weather_worker().request_immediate_refresh();
+        pf_weather::weather_worker().timezone_changed(
+            pf_runtime::coordinator(), timezone_offset_minutes);
     }
 
     char response[160]{};
@@ -1315,10 +1315,19 @@ esp_err_t process_weather_config(
             "503 Service Unavailable",
             "{\"ok\":false,\"error\":\"weather_config_busy\"}");
     }
+    const auto& previous = server_access_config.weather_settings;
+    const bool source_changed = previous.enabled != candidate.enabled ||
+        previous.latitude_e6 != candidate.latitude_e6 ||
+        previous.longitude_e6 != candidate.longitude_e6 ||
+        std::strcmp(previous.units, candidate.units) != 0;
     server_access_config.weather_settings = candidate;
     server_access_config.weather_configured = true;
     xSemaphoreGive(weather_config_mutex);
-    pf_weather::weather_worker().request_immediate_refresh();
+    if (source_changed || !candidate.enabled) {
+        pf_weather::weather_worker().settings_changed(candidate.enabled);
+    } else {
+        pf_weather::weather_worker().request_immediate_refresh();
+    }
     return send_json(
         request,
         nullptr,

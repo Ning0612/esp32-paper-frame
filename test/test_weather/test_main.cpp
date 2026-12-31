@@ -1,6 +1,7 @@
 #include <cstdint>
 #include <cstring>
 #include <string>
+#include <thread>
 
 #include <unity.h>
 
@@ -33,9 +34,49 @@ void test_open_meteo_bundle_and_future_days()
     TEST_ASSERT_EQUAL_FLOAT(-2.6F, observation.days[1].temperature);
     TEST_ASSERT_EQUAL_UINT8(59, observation.days[1].rain_percent);
     TEST_ASSERT_EQUAL_UINT8(0, observation.days[4].rain_percent);
-    TEST_ASSERT_EQUAL_UINT(1, pf_weather::first_future_day(observation, 20261230));
-    TEST_ASSERT_EQUAL_UINT(2, pf_weather::first_future_day(observation, 20261231));
-    TEST_ASSERT_EQUAL_UINT(5, pf_weather::first_future_day(observation, 20270104));
+}
+
+void test_disable_fences_send_and_drops_in_flight_result()
+{
+    for (bool in_flight : {false, true}) {
+        pf_weather::FetchGate gate;
+        bool sent = false;
+        bool published = false;
+        bool cleared = false;
+        std::thread save;
+        gate.fetch([&](std::uint32_t revision) {
+            auto disable = [&] {
+                save = std::thread([&] { gate.change([&] { cleared = true; }); });
+                // Wait until the settings task has actually invalidated us.
+                while (gate.transfer(revision, [] {})) std::this_thread::yield();
+            };
+            if (!in_flight) disable();
+            published = gate.transfer(revision, [&] {
+                sent = true;
+                if (in_flight) disable();
+            });
+        });
+        save.join();
+        TEST_ASSERT_EQUAL(in_flight, sent);
+        TEST_ASSERT_FALSE(published);
+        TEST_ASSERT_TRUE(cleared);
+        bool fresh = false;
+        gate.fetch([&](std::uint32_t revision) {
+            fresh = gate.transfer(revision, [] {});
+        });
+        TEST_ASSERT_TRUE(fresh);
+    }
+}
+
+void test_forecasts_keep_their_calendar_slots()
+{
+    TEST_ASSERT_EQUAL_UINT(0, pf_weather::forecast_slot(20261231, 20270101));
+    TEST_ASSERT_EQUAL_UINT(1, pf_weather::forecast_slot(20261231, 20270102));
+    TEST_ASSERT_EQUAL_UINT(3, pf_weather::forecast_slot(20240227, 20240302));
+    TEST_ASSERT_EQUAL_UINT(0, pf_weather::forecast_slot(20230228, 20230301));
+    TEST_ASSERT_EQUAL_UINT(4, pf_weather::forecast_slot(20261231, 20261231));
+    TEST_ASSERT_EQUAL_UINT(4, pf_weather::forecast_slot(20270101, 20261231));
+    TEST_ASSERT_EQUAL_UINT(4, pf_weather::forecast_slot(20261231, 20270105));
 }
 
 void test_wmo_groups_and_unknown_code()
@@ -276,6 +317,8 @@ int main()
 {
     UNITY_BEGIN();
     RUN_TEST(test_open_meteo_bundle_and_future_days);
+    RUN_TEST(test_disable_fences_send_and_drops_in_flight_result);
+    RUN_TEST(test_forecasts_keep_their_calendar_slots);
     RUN_TEST(test_wmo_groups_and_unknown_code);
     RUN_TEST(test_keyless_url_units_and_offset);
     RUN_TEST(test_malformed_or_partial_bundle_is_not_published);

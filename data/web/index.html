@@ -221,6 +221,7 @@
                     <label class="field"><span data-i18n="weather.units">單位</span><select id="weather-units"><option value="metric" data-i18n="weather.units.metric">攝氏／Metric</option><option value="imperial" data-i18n="weather.units.imperial">華氏／Imperial</option></select></label>
                     <label class="field"><span>NTP server</span><input id="weather-ntp-server" maxlength="63" required></label>
                   </div>
+                  <p class="field-hint" data-i18n="weather.ntp_hint">時間同步服務啟動後，變更 NTP 伺服器需重新開機才會生效。</p>
                   <div class="panel-heading compact weather-map-heading">
                     <div><span class="panel-no blue">B</span><h3 data-i18n="weather.card.map_title">拖曳地圖選點</h3></div>
                     <span id="weather-map-mode" class="local-only" data-i18n="weather.map_mode.offline">離線模式</span>
@@ -258,6 +259,7 @@
                 <section class="panel status-panel muted-panel">
                   <div class="panel-heading compact">
                     <div><span class="panel-no mint">D</span><h3 data-i18n="weather.card.status_title">服務狀態</h3></div>
+                    <button type="button" id="weather-refresh" class="plain-button" data-i18n="common.refresh">重新整理</button>
                   </div>
                   <dl class="definition-list">
                     <div><dt data-i18n="weather.source">資料來源</dt><dd><a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">Open-Meteo</a></dd></div>

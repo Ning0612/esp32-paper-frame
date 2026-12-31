@@ -9,6 +9,7 @@ assert.ok(html.includes('id="weather-view"'));
 for (const id of [
   "weather-form",
   "weather-enabled",
+  "weather-refresh",
   "weather-latitude",
   "weather-longitude",
   "weather-units",
@@ -36,4 +37,6 @@ assert.ok(js.includes('"X-CSRF-Token": csrfToken'));
 assert.ok(js.includes("tile.openstreetmap.org"));
 assert.ok(js.includes("drawGraticule"));
 assert.ok(js.includes("loadDeviceTimezone"));
+assert.ok(js.includes('$("#weather-refresh").addEventListener("click", loadDashboard)'));
+assert.ok(html.includes('data-i18n="weather.ntp_hint"'));
 console.log("weather_ui_contract: 6 checks passed");

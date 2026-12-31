@@ -98,6 +98,33 @@ void WeatherWorker::request_immediate_refresh()
     }
 }
 
+void WeatherWorker::clear_cache(bool enabled)
+{
+    cache_ = {};
+    cached_units_[0] = '\0';
+    if (!enabled) {
+        cache_.last_failure = Failure::disabled;
+        cache_.next_attempt_ms = kNoAutomaticRetry;
+    }
+    publish();
+}
+
+void WeatherWorker::settings_changed(bool enabled)
+{
+    gate_.change([&] { clear_cache(enabled); });
+    request_immediate_refresh();
+}
+
+void WeatherWorker::timezone_changed(pf_runtime::RuntimeCoordinator& runtime, int minutes)
+{
+    gate_.change([&] {
+        // Clear before changing the date basis, even for a failed next fetch.
+        clear_cache(cache_.last_failure != Failure::disabled);
+        runtime.update_timezone_offset(minutes);
+    });
+    request_immediate_refresh();
+}
+
 void WeatherWorker::task_entry(void* const context)
 {
     static_cast<WeatherWorker*>(context)->task_main();
@@ -132,24 +159,19 @@ void WeatherWorker::task_main()
     wait_for_time_sync();
 
     while (true) {
-        const std::uint64_t now_ms = now_ms_since_boot();
-        const bool forced =
-            force_refresh_.exchange(false, std::memory_order_relaxed);
-        if (forced || pf_weather::retry_due(cache_, now_ms)) {
-            fetch_once();
-        }
-
-        const std::uint64_t after_ms = now_ms_since_boot();
-        // kNoAutomaticRetry means "no automatic retry scheduled" (see the
-        // record_success() call above); computing pdMS_TO_TICKS() on that
-        // magnitude would overflow, so wait indefinitely for
-        // request_immediate_refresh() instead.
         TickType_t wait_ticks = portMAX_DELAY;
-        if (cache_.next_attempt_ms != pf_weather::kNoAutomaticRetry) {
-            wait_ticks = cache_.next_attempt_ms > after_ms
-                             ? pdMS_TO_TICKS(cache_.next_attempt_ms - after_ms)
-                             : pdMS_TO_TICKS(1000U);
-        }
+        gate_.fetch([&](std::uint32_t revision) {
+            const bool forced = force_refresh_.exchange(false, std::memory_order_relaxed);
+            if (forced || pf_weather::retry_due(cache_, now_ms_since_boot())) {
+                fetch_once(revision);
+            }
+            const auto after_ms = now_ms_since_boot();
+            if (cache_.next_attempt_ms != kNoAutomaticRetry) {
+                wait_ticks = cache_.next_attempt_ms > after_ms
+                    ? pdMS_TO_TICKS(cache_.next_attempt_ms - after_ms)
+                    : pdMS_TO_TICKS(1000U);
+            }
+        });
         xSemaphoreTake(wake_semaphore_, wait_ticks);
     }
 }
@@ -203,7 +225,7 @@ void WeatherWorker::report_internet(const bool reachable)
     }
 }
 
-void WeatherWorker::fetch_once()
+void WeatherWorker::fetch_once(std::uint32_t revision)
 {
     // A recoverable schema-mismatch load failure (e.g. a pre-upgrade blob
     // whose size no longer matches WeatherSettingsBlob after a schema
@@ -234,10 +256,7 @@ void WeatherWorker::fetch_once()
     const pf_config::WeatherSettings& settings = settings_result.settings;
 
     if (!settings.enabled) {
-        cache_ = {};
-        cache_.last_failure = Failure::disabled;
-        cache_.next_attempt_ms = kNoAutomaticRetry;
-        publish();
+        clear_cache(false);
         return;
     }
 
@@ -276,7 +295,11 @@ void WeatherWorker::fetch_once()
         return;
     }
 
-    const esp_err_t perform_result = esp_http_client_perform(client);
+    esp_err_t perform_result = ESP_OK;
+    if (!gate_.transfer(revision, [&] { perform_result = esp_http_client_perform(client); })) {
+        esp_http_client_cleanup(client);
+        return;
+    }
     if (perform_result != ESP_OK) {
         ESP_LOGW(
             kTag,
