@@ -1,346 +1,260 @@
 #include "pf_weather/weather.hpp"
 
 #include <algorithm>
-#include <cctype>
-#include <cerrno>
-#include <climits>
+#include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string_view>
 
 namespace pf_weather {
 namespace {
 
-bool is_space(const char value)
-{
-    return std::isspace(static_cast<unsigned char>(value)) != 0;
-}
+using Text = std::string_view;
 
-bool matches_key(
-    const char* const json,
-    const std::size_t length,
-    const std::size_t quote,
-    const char* const key)
-{
-    if (json == nullptr || key == nullptr || quote >= length ||
-        json[quote] != '"') {
-        return false;
-    }
-    const std::size_t key_length = std::strlen(key);
-    if (length - quote < key_length + 2U ||
-        std::memcmp(json + quote + 1U, key, key_length) != 0 ||
-        json[quote + 1U + key_length] != '"') {
-        return false;
-    }
-    return true;
-}
+// A view into the worker's bounded response. Validate the complete JSON
+// structure, including unknown metadata, without allocating a DOM on the MCU.
+class Reader {
+public:
+    explicit Reader(Text input) : rest_(input) {}
 
-bool find_key(
-    const char* const json,
-    const std::size_t begin,
-    const std::size_t end,
-    const char* const key,
-    std::size_t& value_begin)
-{
-    if (json == nullptr || begin >= end) {
-        return false;
-    }
-    std::size_t cursor = begin;
-    while (cursor < end && is_space(json[cursor])) {
-        ++cursor;
-    }
-    if (cursor >= end || json[cursor] != '{') {
-        return false;
-    }
-    int depth = 1;
-    ++cursor;
-    while (cursor < end && depth > 0) {
-        const char current = json[cursor];
-        if (current == '"') {
-            const std::size_t quote = cursor;
-            ++cursor;
-            bool escaped = false;
-            while (cursor < end) {
-                const char string_byte = json[cursor++];
-                if (escaped) {
-                    escaped = false;
-                } else if (string_byte == '\\') {
-                    escaped = true;
-                } else if (string_byte == '"') {
-                    break;
-                }
-            }
-            if (cursor > end ||
-                (cursor == end && json[cursor - 1U] != '"')) {
-                return false;
-            }
-            if (depth == 1 && matches_key(json, end, quote, key)) {
-                std::size_t after_key = cursor;
-                while (after_key < end && is_space(json[after_key])) {
-                    ++after_key;
-                }
-                if (after_key < end && json[after_key] == ':') {
-                    ++after_key;
-                    while (after_key < end && is_space(json[after_key])) {
-                        ++after_key;
-                    }
-                    if (after_key < end) {
-                        value_begin = after_key;
-                        return true;
-                    }
-                }
-            }
-            continue;
-        }
-        if (current == '{' || current == '[') {
-            ++depth;
-        } else if (current == '}' || current == ']') {
-            --depth;
-        }
-        ++cursor;
-    }
-    return false;
-}
-
-bool find_object_end(
-    const char* const json,
-    const std::size_t begin,
-    const std::size_t end,
-    std::size_t& object_end)
-{
-    if (json == nullptr || begin >= end || json[begin] != '{') {
-        return false;
-    }
-    int depth = 0;
-    bool escaped = false;
-    bool in_string = false;
-    for (std::size_t cursor = begin; cursor < end; ++cursor) {
-        const char current = json[cursor];
-        if (in_string) {
-            if (escaped) {
-                escaped = false;
-            } else if (current == '\\') {
-                escaped = true;
-            } else if (current == '"') {
-                in_string = false;
-            }
-            continue;
-        }
-        if (current == '"') {
-            in_string = true;
-        } else if (current == '{') {
-            ++depth;
-        } else if (current == '}') {
-            --depth;
-            if (depth == 0) {
-                object_end = cursor + 1U;
-                return true;
-            }
-        }
-    }
-    return false;
-}
-
-bool parse_number(
-    const char* const json,
-    const std::size_t begin,
-    const std::size_t end,
-    double& value,
-    std::size_t& consumed)
-{
-    if (json == nullptr || begin >= end) {
-        return false;
-    }
-    char buffer[48]{};
-    std::size_t length = 0U;
-    std::size_t cursor = begin;
-    while (cursor < end && length + 1U < sizeof(buffer)) {
-        const char current = json[cursor];
-        if (!((current >= '0' && current <= '9') ||
-              current == '-' || current == '+' || current == '.' ||
-              current == 'e' || current == 'E')) {
-            break;
-        }
-        buffer[length++] = current;
-        ++cursor;
-    }
-    if (length == 0U) {
-        return false;
-    }
-    char* parse_end = nullptr;
-    value = std::strtod(buffer, &parse_end);
-    if (parse_end == nullptr ||
-        static_cast<std::size_t>(parse_end - buffer) != length) {
-        return false;
-    }
-    if (cursor < end && !is_space(json[cursor]) && json[cursor] != ',' &&
-        json[cursor] != '}' && json[cursor] != ']') {
-        return false;
-    }
-    consumed = cursor;
-    return true;
-}
-
-bool parse_integer(
-    const char* const json,
-    const std::size_t begin,
-    const std::size_t end,
-    std::int64_t& value,
-    std::size_t& consumed)
-{
-    if (json == nullptr || begin >= end) {
-        return false;
-    }
-    char buffer[32]{};
-    std::size_t length = 0U;
-    std::size_t cursor = begin;
-    if (json[cursor] == '+' || json[cursor] == '-') {
-        buffer[length++] = json[cursor++];
-    }
-    const std::size_t digits_begin = length;
-    while (cursor < end && json[cursor] >= '0' && json[cursor] <= '9') {
-        if (length + 1U >= sizeof(buffer)) {
-            return false;
-        }
-        buffer[length++] = json[cursor++];
-    }
-    if (length == digits_begin) {
-        return false;
-    }
-    buffer[length] = '\0';
-    errno = 0;
-    char* parse_end = nullptr;
-    const long long parsed = std::strtoll(buffer, &parse_end, 10);
-    if (errno == ERANGE || parse_end == nullptr ||
-        static_cast<std::size_t>(parse_end - buffer) != length) {
-        return false;
-    }
-    if (cursor < end && !is_space(json[cursor]) && json[cursor] != ',' &&
-        json[cursor] != '}' && json[cursor] != ']') {
-        return false;
-    }
-    value = static_cast<std::int64_t>(parsed);
-    consumed = cursor;
-    return true;
-}
-
-bool parse_string(
-    const char* const json,
-    const std::size_t begin,
-    const std::size_t end,
-    char* const output,
-    const std::size_t capacity,
-    std::size_t& consumed)
-{
-    if (json == nullptr || output == nullptr || capacity == 0U ||
-        begin >= end || json[begin] != '"') {
-        return false;
-    }
-    std::size_t output_length = 0U;
-    std::size_t cursor = begin + 1U;
-    while (cursor < end) {
-        const char current = json[cursor++];
-        if (current == '"') {
-            output[output_length] = '\0';
-            consumed = cursor;
-            return true;
-        }
-        if (static_cast<unsigned char>(current) < 0x20U) {
-            return false;
-        }
-        char decoded = current;
-        if (current == '\\') {
-            if (cursor >= end) {
-                return false;
-            }
-            const char escaped = json[cursor++];
-            switch (escaped) {
-                case '"':
-                case '\\':
-                case '/':
-                    decoded = escaped;
-                    break;
-                case 'b':
-                    decoded = '\b';
-                    break;
-                case 'f':
-                    decoded = '\f';
-                    break;
-                case 'n':
-                    decoded = '\n';
-                    break;
-                case 'r':
-                    decoded = '\r';
-                    break;
-                case 't':
-                    decoded = '\t';
-                    break;
-                case 'u':
-                    // Keep the parser bounded. OpenWeather descriptions are
-                    // UTF-8 in normal responses; escaped Unicode is rejected
-                    // instead of silently fabricating a partial string.
-                    if (cursor + 4U > end) {
-                        return false;
-                    }
-                    return false;
-                default:
-                    return false;
-            }
-        }
-        if (output_length + 1U >= capacity) {
-            return false;
-        }
-        output[output_length++] = decoded;
-    }
-    return false;
-}
-
-bool value_for_key(
-    const char* const json,
-    const std::size_t begin,
-    const std::size_t end,
-    const char* const key,
-    std::size_t& value_begin)
-{
-    return find_key(json, begin, end, key, value_begin);
-}
-
-bool parse_code(
-    const char* const json,
-    const std::size_t begin,
-    const std::size_t end,
-    bool& rejected)
-{
-    std::size_t value_begin = 0U;
-    if (!value_for_key(json, begin, end, "cod", value_begin)) {
+    bool take(char token)
+    {
+        space();
+        if (rest_.empty() || rest_.front() != token) return false;
+        rest_.remove_prefix(1);
         return true;
     }
-    std::int64_t code = 0;
-    std::size_t consumed = 0U;
-    if (json[value_begin] == '"') {
-        char code_text[8]{};
-        if (!parse_string(
-                json,
-                value_begin,
-                end,
-                code_text,
-                sizeof(code_text),
-                consumed)) {
-            return false;
+
+    bool done()
+    {
+        space();
+        return rest_.empty();
+    }
+
+    bool string(Text& result)
+    {
+        if (!take('"')) return false;
+        const Text start = rest_;
+        while (!rest_.empty()) {
+            const char c = rest_.front();
+            rest_.remove_prefix(1);
+            if (c == '"') {
+                result = start.substr(0, start.size() - rest_.size() - 1);
+                return true;
+            }
+            if (static_cast<unsigned char>(c) < 32) return false;
+            if (c != '\\') continue;
+            if (rest_.empty()) return false;
+            if (rest_.front() == 'u') {
+                if (rest_.size() < 5 || rest_.substr(1, 4).find_first_not_of(
+                        "0123456789abcdefABCDEF") != Text::npos) return false;
+                rest_.remove_prefix(5);
+            } else {
+                if (Text("\"\\/bfnrt").find(rest_.front()) == Text::npos) return false;
+                rest_.remove_prefix(1);
+            }
         }
-        char* parse_end = nullptr;
-        const long parsed = std::strtol(code_text, &parse_end, 10);
-        if (parse_end == nullptr || *parse_end != '\0') {
-            return false;
-        }
-        code = parsed;
-    } else if (!parse_integer(json, value_begin, end, code, consumed)) {
         return false;
     }
-    rejected = code != 200;
+
+    bool number(double& out)
+    {
+        space();
+        const Text start = rest_;
+        consume('-');
+        if (!consume('0') && !digits()) return false;
+        if (consume('.') && !digits()) return false;
+        if (consume('e') || consume('E')) {
+            if (!consume('+')) consume('-');
+            if (!digits()) return false;
+        }
+        const auto length = start.size() - rest_.size();
+        char buf[48]{};
+        if (length >= sizeof(buf)) return false;
+        std::memcpy(buf, start.data(), length);
+        char* end = nullptr;
+        out = std::strtod(buf, &end);
+        return end == buf + length && std::isfinite(out);
+    }
+
+    bool literal(Text text)
+    {
+        space();
+        if (rest_.substr(0, text.size()) != text) return false;
+        rest_.remove_prefix(text.size());
+        return true;
+    }
+
+    bool value(Text& result, unsigned depth = 0)
+    {
+        if (depth > 6 || done()) return false;
+        const Text start = rest_;
+        const char first = start.front();
+        Text ignored;
+        if (first == '{' || first == '[') {
+            rest_.remove_prefix(1);
+            const char close = first == '{' ? '}' : ']';
+            if (!take(close)) {
+                do {
+                    if (first == '{' && (!string(ignored) || !take(':'))) return false;
+                    if (!value(ignored, depth + 1)) return false;
+                } while (take(','));
+                if (!take(close)) return false;
+            }
+        } else if (first == '"') {
+            if (!string(ignored)) return false;
+        } else if (!literal("null") && !literal("true") && !literal("false")) {
+            double number_value;
+            if (!number(number_value)) return false;
+        }
+        result = start.substr(0, start.size() - rest_.size());
+        return true;
+    }
+
+    // Only direct members count. Reject duplicate requested fields.
+    bool member(Text name, Text& result)
+    {
+        if (!take('{')) return false;
+        result = {};
+        if (take('}')) return done();
+        do {
+            Text key, item;
+            if (!string(key) || !take(':') || !value(item)) return false;
+            if (key == name) {
+                if (!result.empty()) return false;
+                result = item;
+            }
+        } while (take(','));
+        return take('}') && done();
+    }
+
+private:
+    Text rest_;
+
+    bool consume(char c)
+    {
+        if (rest_.empty() || rest_.front() != c) return false;
+        rest_.remove_prefix(1);
+        return true;
+    }
+
+    void space()
+    {
+        while (consume(' ') || consume('\n') || consume('\r') || consume('\t')) {}
+    }
+
+    bool digits()
+    {
+        const auto size = rest_.size();
+        while (!rest_.empty() && rest_.front() >= '0' && rest_.front() <= '9') {
+            rest_.remove_prefix(1);
+        }
+        return rest_.size() != size;
+    }
+};
+
+bool temperature(Reader& reader, float& result)
+{
+    double value;
+    if (!reader.number(value) || value < -200 || value > 200) return false;
+    result = static_cast<float>(value);
     return true;
+}
+
+bool integer(Reader& reader, int maximum, int& result)
+{
+    double value;
+    if (!reader.number(value) || value < 0 || value > maximum ||
+        value != std::floor(value)) return false;
+    result = static_cast<int>(value);
+    return true;
+}
+
+bool date(Reader& reader, std::uint32_t& result)
+{
+    Text text;
+    if (!reader.string(text) || text.size() != 10 || text[4] != '-' || text[7] != '-') {
+        return false;
+    }
+    unsigned value = 0;
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        if (i == 4 || i == 7) continue;
+        if (text[i] < '0' || text[i] > '9') return false;
+        value = value * 10 + (text[i] - '0');
+    }
+    const unsigned year = value / 10000, month = value / 100 % 100, day = value % 100;
+    if (year == 0 || month == 0 || month > 12 || day == 0) return false;
+    constexpr unsigned lengths[] = {31,28,31,30,31,30,31,31,30,31,30,31};
+    const bool leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    if (day > lengths[month - 1] + (month == 2 && leap)) return false;
+    result = value;
+    return true;
+}
+
+template <typename Parse>
+bool daily_values(Text daily, Text key, Parse parse)
+{
+    Text array;
+    if (!Reader(daily).member(key, array)) return false;
+    Reader items(array);
+    if (!items.take('[')) return false;
+    for (std::size_t i = 0; i < kForecastDays; ++i) {
+        if (i != 0 && !items.take(',')) return false;
+        if (!parse(items, i)) return false;
+    }
+    return items.take(']') && items.done();
 }
 
 }  // namespace
+
+Condition condition(const int code)
+{
+    // Keep the dashboard and bitmap renderer's existing icon identifiers.
+    switch (code) {
+        case 0: return {"Clear", "01d"};
+        case 45: case 48: return {"Fog", "50d"};
+        case 51: case 53: case 55: case 56: case 57: return {"Drizzle", "09d"};
+        case 61: case 63: case 65: case 66: case 67:
+        case 80: case 81: case 82: return {"Rain", "10d"};
+        case 71: case 73: case 75: case 77: case 85: case 86: return {"Snow", "13d"};
+        case 95: case 96: case 99: return {"Thunderstorm", "11d"};
+        default: return {"Clouds", "03d"};
+    }
+}
+
+bool forecast_url(char* output, std::size_t capacity, std::int32_t latitude_e6,
+                  std::int32_t longitude_e6, bool fahrenheit, int offset_minutes)
+{
+    if (!output || !capacity || offset_minutes < -720 || offset_minutes > 840 ||
+        latitude_e6 < -90000000 || latitude_e6 > 90000000 ||
+        longitude_e6 < -180000000 || longitude_e6 > 180000000) return false;
+    // Etc/GMT reverses the sign. Encode '+' so it cannot become a space.
+    // No fractional Etc/GMT zones exist; use the coordinates in that case.
+    char zone[20] = "UTC";
+    if (offset_minutes % 60 != 0) {
+        std::strcpy(zone, "auto");
+    } else if (offset_minutes != 0) {
+        std::snprintf(zone, sizeof(zone), "Etc/GMT%s%d",
+                      offset_minutes > 0 ? "-" : "%2B", std::abs(offset_minutes / 60));
+    }
+    const int written = std::snprintf(
+        output, capacity,
+        "https://api.open-meteo.com/v1/forecast?latitude=%.6f&longitude=%.6f"
+        "&current=temperature_2m,weather_code,relative_humidity_2m"
+        "&daily=weather_code,temperature_2m_mean,precipitation_probability_max"
+        "&forecast_days=%u&timezone=%s&temperature_unit=%s",
+        latitude_e6 / 1e6, longitude_e6 / 1e6, static_cast<unsigned>(kForecastDays),
+        zone, fahrenheit ? "fahrenheit" : "celsius");
+    return written > 0 && static_cast<std::size_t>(written) < capacity;
+}
+
+std::size_t first_future_day(const Observation& observation, std::uint32_t today)
+{
+    std::size_t i = 0;
+    while (i < kForecastDays && observation.days[i].date <= today) ++i;
+    return i;
+}
 
 const char* to_string(const ParseError error)
 {
@@ -361,167 +275,58 @@ const char* to_string(const ParseError error)
     return "invalid_value";
 }
 
-ParseResult parse_current_weather(
-    const char* const json,
-    const std::size_t length)
+ParseResult parse_weather_bundle(const char* json, std::size_t length)
 {
+    if (!json || !length) return {ParseError::invalid_argument};
+    const Text root(json, length);
+    Text error, current, daily, temp, code, humidity;
+    if (!Reader(root).member("error", error)) return {ParseError::malformed_json};
+    if (error == "true") return {ParseError::api_rejected};
+    if (!Reader(root).member("current", current) || !Reader(root).member("daily", daily) ||
+        !Reader(current).member("temperature_2m", temp) ||
+        !Reader(current).member("weather_code", code) ||
+        !Reader(current).member("relative_humidity_2m", humidity) ||
+        temp.empty() || code.empty() || daily.empty()) return {ParseError::missing_field};
+
     ParseResult result{};
-    if (json == nullptr || length == 0U) {
-        result.error = ParseError::invalid_argument;
-        return result;
+    auto& obs = result.observation;
+    Reader current_temp(temp), current_code(code);
+    int wmo = 0;
+    if (!temperature(current_temp, obs.temperature) || !integer(current_code, 65535, wmo)) {
+        return {ParseError::invalid_value};
     }
+    if (!humidity.empty() && humidity != "null") {
+        Reader current_humidity(humidity);
+        int percent = 0;
+        if (!integer(current_humidity, 100, percent)) return {ParseError::invalid_value};
+        obs.humidity_percent = static_cast<std::int16_t>(percent);
+    }
+    obs.weather_id = wmo;
+    const auto group = condition(wmo);
+    std::snprintf(obs.description, sizeof(obs.description), "%s", group.description);
+    std::snprintf(obs.icon, sizeof(obs.icon), "%s", group.icon);
 
-    bool api_rejected = false;
-    if (!parse_code(json, 0U, length, api_rejected)) {
-        result.error = ParseError::malformed_json;
-        return result;
-    }
-    if (api_rejected) {
-        result.error = ParseError::api_rejected;
-        return result;
-    }
-
-    std::size_t main_begin = 0U;
-    std::size_t weather_begin = 0U;
-    std::size_t value_begin = 0U;
-    std::size_t timestamp_begin = 0U;
-    if (!value_for_key(json, 0U, length, "main", main_begin) ||
-        !value_for_key(json, 0U, length, "weather", weather_begin) ||
-        !value_for_key(json, 0U, length, "dt", timestamp_begin)) {
-        result.error = ParseError::missing_field;
-        return result;
-    }
-
-    std::size_t main_end = 0U;
-    if (!find_object_end(json, main_begin, length, main_end)) {
-        result.error = ParseError::malformed_json;
-        return result;
-    }
-    double temperature = 0.0;
-    std::size_t consumed = 0U;
-    if (!value_for_key(
-            json,
-            main_begin,
-            main_end,
-            "temp",
-            value_begin) ||
-        !parse_number(json, value_begin, main_end, temperature, consumed) ||
-        temperature < -200.0 || temperature > 200.0) {
-        result.error = ParseError::invalid_value;
-        return result;
-    }
-
-    std::int64_t observed_at = 0;
-    if (!parse_integer(
-            json,
-            timestamp_begin,
-            length,
-            observed_at,
-            consumed)) {
-        result.error = ParseError::invalid_value;
-        return result;
-    }
-    if (observed_at <= 0) {
-        result.error = ParseError::invalid_value;
-        return result;
-    }
-
-    while (weather_begin < length && is_space(json[weather_begin])) {
-        ++weather_begin;
-    }
-    if (weather_begin >= length || json[weather_begin] != '[') {
-        result.error = ParseError::malformed_json;
-        return result;
-    }
-    ++weather_begin;
-    while (weather_begin < length && is_space(json[weather_begin])) {
-        ++weather_begin;
-    }
-    if (weather_begin >= length || json[weather_begin] != '{') {
-        result.error = ParseError::missing_field;
-        return result;
-    }
-    std::size_t weather_object_end = 0U;
-    if (!find_object_end(json, weather_begin, length, weather_object_end)) {
-        result.error = ParseError::malformed_json;
-        return result;
-    }
-
-    if (!value_for_key(
-            json,
-            weather_begin,
-            weather_object_end,
-            "id",
-            value_begin)) {
-        result.error = ParseError::missing_field;
-        return result;
-    }
-    std::int64_t weather_id = 0;
-    if (!parse_integer(json, value_begin, weather_object_end, weather_id, consumed) ||
-        weather_id <= 0 || weather_id > INT32_MAX) {
-        result.error = ParseError::invalid_value;
-        return result;
-    }
-
-    if (!value_for_key(
-            json,
-            weather_begin,
-            weather_object_end,
-            "description",
-            value_begin) ||
-        !parse_string(
-            json,
-            value_begin,
-            weather_object_end,
-            result.observation.description,
-            sizeof(result.observation.description),
-            consumed) ||
-        !value_for_key(
-            json,
-            weather_begin,
-            weather_object_end,
-            "icon",
-            value_begin) ||
-        !parse_string(
-            json,
-            value_begin,
-            weather_object_end,
-            result.observation.icon,
-            sizeof(result.observation.icon),
-            consumed)) {
-        result.error = ParseError::missing_field;
-        return result;
-    }
-
-    std::int64_t humidity = -1;
-    if (value_for_key(json, main_begin, main_end, "humidity", value_begin) &&
-        !parse_integer(json, value_begin, main_end, humidity, consumed)) {
-        result.error = ParseError::invalid_value;
-        return result;
-    }
-    if (humidity < -1 || humidity > 100) {
-        result.error = ParseError::invalid_value;
-        return result;
-    }
-
-    result.observation.temperature = static_cast<float>(temperature);
-    result.observation.humidity_percent = static_cast<std::int16_t>(humidity);
-    result.observation.weather_id = static_cast<std::int32_t>(weather_id);
-    result.observation.observed_at_epoch_s =
-        static_cast<std::uint64_t>(observed_at);
-    std::size_t location_begin = 0U;
-    if (value_for_key(json, 0U, length, "name", location_begin)) {
-        if (!parse_string(
-                json,
-                location_begin,
-                length,
-                result.observation.location,
-                sizeof(result.observation.location),
-                consumed)) {
-            result.error = ParseError::invalid_value;
-            return result;
-        }
-    }
+    const bool dates = daily_values(daily, "time", [&](Reader& item, std::size_t i) {
+        return date(item, obs.days[i].date) &&
+               (i == 0 || obs.days[i].date > obs.days[i - 1].date);
+    });
+    const bool codes = daily_values(daily, "weather_code", [&](Reader& item, std::size_t i) {
+        int value = 0;
+        if (!integer(item, 65535, value)) return false;
+        obs.days[i].code = static_cast<std::uint16_t>(value);
+        return true;
+    });
+    const bool means = daily_values(daily, "temperature_2m_mean", [&](Reader& item, std::size_t i) {
+        return temperature(item, obs.days[i].temperature);
+    });
+    const bool rain = daily_values(daily, "precipitation_probability_max",
+        [&](Reader& item, std::size_t i) {
+            int value = 0;
+            if (!item.literal("null") && !integer(item, 100, value)) return false;
+            obs.days[i].rain_percent = static_cast<std::uint8_t>(value);
+            return true;
+        });
+    if (!dates || !codes || !means || !rain) return {ParseError::invalid_value};
     return result;
 }
 
@@ -530,8 +335,8 @@ const char* to_string(const Failure failure)
     switch (failure) {
         case Failure::none:
             return "none";
-        case Failure::api_key_invalid:
-            return "api_key_invalid";
+        case Failure::disabled:
+            return "disabled";
         case Failure::network:
             return "network";
         case Failure::http_error:
@@ -568,19 +373,7 @@ PerformFailure classify_perform_failure(const int status_code)
     if (status_code <= 0) {
         return {Failure::network, false};
     }
-    // 4xx/5xx: ESP-IDF gives up on some of these before perform() returns --
-    // notably a 401 carrying no WWW-Authenticate header, which is exactly
-    // what OpenWeatherMap sends for a bad key. Classifying on the status is
-    // the whole point of this function.
-    if (status_code >= 400) {
-        return {classify_http_status(status_code), true};
-    }
-    // A 2xx (or a 3xx left over from a redirect ESP-IDF handled internally)
-    // together with a failed perform() means the response itself was cut
-    // short. That is an HTTP-level problem, matching how a truncated
-    // response body is already reported -- and crucially not `network`,
-    // since the server plainly answered. Reporting it as a network fault is
-    // what made a mistyped API key look like the internet was down.
+    // Even an interrupted response proves the server was reachable.
     return {Failure::http_error, true};
 }
 
@@ -588,9 +381,6 @@ Failure classify_http_status(const int status_code)
 {
     if (status_code == 200) {
         return Failure::none;
-    }
-    if (status_code == 401) {
-        return Failure::api_key_invalid;
     }
     return Failure::http_error;
 }

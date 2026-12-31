@@ -4,6 +4,8 @@
 - Date: 2026-08-03
 - Supersedes: none
 
+> 天氣 API、金鑰、預報狀態列與停用行為的變更見 [ADR-0021](0021-use-open-meteo-weather.md)。
+
 ## Context
 
 `docs/adr/0014-weather-panel-refresh-cadence-and-map-picker.md` 把天氣更新

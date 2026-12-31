@@ -7,10 +7,7 @@ namespace pf_weather {
 
 inline constexpr std::size_t kDescriptionCapacity = 64U;
 inline constexpr std::size_t kIconCapacity = 8U;
-inline constexpr std::size_t kLocationCapacity = 48U;
-// Units ("metric"/"imperial") the observation in a Cache was fetched with;
-// not part of Observation itself since the OpenWeatherMap response never
-// echoes back the units it was requested with.
+inline constexpr std::size_t kForecastDays = 5U;
 inline constexpr std::size_t kUnitsCapacity = 9U;
 inline constexpr std::uint64_t kDefaultCacheMaxAgeSeconds = 3600U;
 // record_success()'s interval_ms for "schedule no automatic follow-up":
@@ -34,15 +31,33 @@ enum class ParseError : std::uint8_t {
 
 const char* to_string(ParseError error);
 
+struct Condition {
+    const char* description;
+    const char* icon;
+};
+
+Condition condition(int code);
+
+bool forecast_url(char* output, std::size_t capacity, std::int32_t latitude_e6,
+                  std::int32_t longitude_e6, bool fahrenheit, int offset_minutes);
+
+struct ForecastDay {
+    std::uint32_t date = 0;  // YYYYMMDD in the requested time zone
+    float temperature = 0;
+    std::uint16_t code = 0;
+    std::uint8_t rain_percent = 0;
+};
+
 struct Observation {
     float temperature = 0.0F;
     std::int16_t humidity_percent = -1;
     std::int32_t weather_id = 0;
-    std::uint64_t observed_at_epoch_s = 0U;
     char description[kDescriptionCapacity]{};
     char icon[kIconCapacity]{};
-    char location[kLocationCapacity]{};
+    ForecastDay days[kForecastDays]{};
 };
+
+std::size_t first_future_day(const Observation& observation, std::uint32_t today);
 
 struct ParseResult {
     ParseError error = ParseError::none;
@@ -54,13 +69,13 @@ struct ParseResult {
     }
 };
 
-ParseResult parse_current_weather(
+ParseResult parse_weather_bundle(
     const char* json,
     std::size_t length);
 
 enum class Failure : std::uint8_t {
     none = 0U,
-    api_key_invalid,
+    disabled,
     network,
     http_error,
     parse_error,
@@ -96,7 +111,7 @@ void record_failure(
 
 bool retry_due(const Cache& cache, std::uint64_t now_ms);
 
-// Classifies an OpenWeatherMap HTTP response status into a cache failure
+// Classifies an Open-Meteo HTTP response status into a cache failure
 // category once headers have been received (connection-level failures
 // before a status code exists are always Failure::network).
 Failure classify_http_status(int status_code);

@@ -9,20 +9,18 @@ extern "C" void tearDown() {}
 
 namespace {
 
-void test_form_accepts_masked_key_update_fields()
+void test_form_rejects_retired_key()
 {
     const char body[] =
         "latitude_e6=25033000&longitude_e6=121565000&"
         "units=metric&ntp_server=pool.ntp.org&api_key=newkey123";
     pf_web::WeatherConfigForm form{};
     TEST_ASSERT_EQUAL(
-        pf_web::WeatherConfigParseStatus::ok,
+        pf_web::WeatherConfigParseStatus::unknown_field,
         pf_web::parse_weather_config_form(body, std::strlen(body), form));
-    TEST_ASSERT_TRUE(form.api_key_seen);
-    TEST_ASSERT_EQUAL_STRING("newkey123", form.api_key);
 }
 
-void test_form_allows_clearing_optional_api_key()
+void test_form_accepts_keyless_settings()
 {
     const char body[] =
         "latitude_e6=0&longitude_e6=0&"
@@ -31,7 +29,26 @@ void test_form_allows_clearing_optional_api_key()
     TEST_ASSERT_EQUAL(
         pf_web::WeatherConfigParseStatus::ok,
         pf_web::parse_weather_config_form(body, std::strlen(body), form));
-    TEST_ASSERT_FALSE(form.api_key_seen);
+    TEST_ASSERT_FALSE(form.enabled_seen);
+    const char enabled[] =
+        "latitude_e6=0&longitude_e6=0&units=metric&ntp_server=time.example&enabled=1";
+    TEST_ASSERT_EQUAL(
+        pf_web::WeatherConfigParseStatus::ok,
+        pf_web::parse_weather_config_form(enabled, std::strlen(enabled), form));
+    TEST_ASSERT_TRUE(form.enabled_seen);
+    TEST_ASSERT_TRUE(form.enabled);
+    const char disabled[] =
+        "latitude_e6=0&longitude_e6=0&units=metric&ntp_server=time.example&enabled=0";
+    TEST_ASSERT_EQUAL(
+        pf_web::WeatherConfigParseStatus::ok,
+        pf_web::parse_weather_config_form(disabled, std::strlen(disabled), form));
+    TEST_ASSERT_TRUE(form.enabled_seen);
+    TEST_ASSERT_FALSE(form.enabled);
+    const char invalid[] =
+        "latitude_e6=0&longitude_e6=0&units=metric&ntp_server=time.example&enabled=2";
+    TEST_ASSERT_EQUAL(
+        pf_web::WeatherConfigParseStatus::invalid_value,
+        pf_web::parse_weather_config_form(invalid, std::strlen(invalid), form));
 }
 
 void test_form_rejects_unknown_duplicate_and_bad_encoding()
@@ -65,8 +82,8 @@ void test_form_rejects_unknown_duplicate_and_bad_encoding()
 int main(int, char**)
 {
     UNITY_BEGIN();
-    RUN_TEST(test_form_accepts_masked_key_update_fields);
-    RUN_TEST(test_form_allows_clearing_optional_api_key);
+    RUN_TEST(test_form_rejects_retired_key);
+    RUN_TEST(test_form_accepts_keyless_settings);
     RUN_TEST(test_form_rejects_unknown_duplicate_and_bad_encoding);
     return UNITY_END();
 }

@@ -21,12 +21,10 @@ class NetworkService;
 
 namespace pf_weather {
 
-// Fetches OpenWeatherMap current-weather data over HTTPS on its own task,
+// Fetches Open-Meteo current weather and daily forecasts over HTTPS on its own task,
 // publishes the result into RuntimeCoordinator, and reports whether the
 // attempt reached a server at all (used to drive NetworkService's
-// otherwise-unfed internet reachability signal). See
-// docs/adr/0005-weather-worker-and-status-bar.md for the endpoint, TLS
-// trust, cache schema, and rate-limit decisions this implements.
+// otherwise-unfed internet reachability signal). See docs/WEATHER.md.
 class WeatherWorker {
 public:
     esp_err_t start(
@@ -34,8 +32,8 @@ public:
         pf_network::NetworkService& network);
 
     // Wakes the worker immediately instead of waiting for the next
-    // scheduled attempt; called after a settings save (changed lat/lng or
-    // API key) and right after the carousel accepts a real panel-refresh
+    // scheduled attempt; called after a settings save and
+    // right after the carousel accepts a real panel-refresh
     // submission, since there is no periodic timer of its own -- see
     // ADR-0014.
     void request_immediate_refresh();
@@ -45,7 +43,7 @@ private:
     static constexpr UBaseType_t kTaskPriority = 3U;
     static constexpr std::uint32_t kTimeSyncPollMs = 2000U;
     static constexpr std::uint32_t kTimeSyncTimeoutMs = 5U * 60U * 1000U;
-    static constexpr std::uint32_t kHttpTimeoutMs = 10000U;
+    static constexpr std::uint32_t kHttpTimeoutMs = 5000U;
     static constexpr std::size_t kResponseBufferCapacity = 4096U;
     static constexpr std::size_t kUrlCapacity = 320U;
 

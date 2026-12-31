@@ -69,11 +69,11 @@ Chinese/English language toggle in the top bar.
 
 [![Weather & Time](docs/media/webui-weather.png)](docs/media/webui-weather.png)
 
-The Weather & Time page: OpenWeatherMap coordinates can be picked directly by
-dragging the map; offline, the same control switches to a latitude/longitude
-grid. The API key is only ever reported as "set or not" — it never appears in
-any response or on screen. The coordinates in the screenshot are Taipei, not
-an actual deployment location.
+The screenshot shows an earlier version. In Weather & Time, check **Enable
+weather and forecasts**, select coordinates, and save. PaperFrame sends those
+coordinates to Open-Meteo without an API key. Devices with an existing key
+keep their coordinates and remain enabled after the upgrade. See the
+[weather contract](docs/WEATHER.md).
 
 ## Current status
 
@@ -85,8 +85,8 @@ The single source of truth for current status is
 | --- | --- |
 | MVP | **Feature scope is complete** and in real-world use. **The power supply design is not yet done** — the device is currently hard-wired; battery/low-power operation has not been evaluated. |
 | Complete | Phase 1–8 code, host tests, and firmware builds are all complete. |
-| Validated on hardware | The **primary** paths of Phase 2–8 all have on-device evidence: panel refresh and sleep current, AP/STA provisioning and access boundaries, the browser image pipeline, five power-loss paths, all four weather failure classifications, end-to-end OTA plus rollback fault injection, and Phase 7's DHT22, dual-photoresistor channels, and presence detection. This doesn't mean every Phase has zero open items — see the next row. |
-| Not yet validated | Four areas, eight paths, all low priority: the `SensorSettings` v1→v2 on-device migration and floating-pin behavior of an enabled-but-unwired channel; the presence-return redraw, address redraw after DHCP renewal, and the welcome-refresh retry-on-failure path; the AP-grace presence exception and the low-DMA-heap guard; and `pf_config` open failure when NVS is full. |
+| Validated on hardware | The **primary** paths of Phase 2–8 all have on-device evidence: panel refresh and sleep current, AP/STA provisioning and access boundaries, the browser image pipeline, five power-loss paths, the four legacy weather failure classifications, end-to-end OTA plus rollback fault injection, and Phase 7's DHT22, dual-photoresistor channels, and presence detection. This doesn't mean every Phase has zero open items — see the next row. |
+| Not yet validated | Open-Meteo connectivity, settings upgrades and forecast layouts in both orientations, the `SensorSettings` v1→v2 on-device migration and floating-pin behavior of an enabled-but-unwired channel; the presence-return redraw, address redraw after DHCP renewal, and the welcome-refresh retry-on-failure path; the AP-grace presence exception; and `pf_config` open failure when NVS is full. |
 | Not yet decided | The production security profile (Secure Boot/Flash Encryption) and any post-MVP P1 features have not entered development. |
 
 2026-08-23 fixed two related defects: when a refresh completed but the panel
@@ -115,7 +115,7 @@ the [Hardware Validation Log](docs/hardware/VALIDATION.md).
 - **Offline-first photo carousel**: fully operable within a LAN or the
   device's own AP, with no dependency on an external CDN or backend
   (validated, including long-running carousels). The weather feature itself
-  needs OpenWeatherMap, and the map picker needs OSM tiles — both are
+  needs Open-Meteo, and the map picker needs OSM tiles — both are
   optional and can be disabled without affecting the carousel
 - **PFR1, a purpose-built image format**: quantization and packing happen in
   the browser; the device only decodes and displays, avoiding heavyweight
@@ -135,8 +135,8 @@ the [Hardware Validation Log](docs/hardware/VALIDATION.md).
 - **OTA updates with rollback**: sourced from GitHub Releases, with A/B
   partitions and a rollback-confirmation mechanism (validated: end-to-end
   update and rollback fault injection)
-- **Weather information**: parsing, caching, and status-bar display
-  (validated: real SNTP and all four failure classifications)
+- **Weather information**: current conditions and up to four future days of icons,
+  mean temperatures and maximum rain probabilities (hardware validation pending)
 - **Optional environmental sensing**: DHT22 temperature/humidity and two
   independent photoresistor channels. Darkness is only declared once both
   read below their own threshold; either one seeing light wakes the device.
@@ -275,8 +275,7 @@ line sits and the current state on each side of it.
   is a physical property of the E6 panel, not a tunable software delay.
 - Secure Boot and Flash Encryption are not enabled, so this is only suitable
   for a trusted LAN or the device's own AP.
-- Eight low-priority on-device validation paths remain open (see Current
-  status above).
+- The new weather service and forecast layout still need on-device validation.
 - Real device test data, device-identifying information, and runtime imagefs
   contents are not part of this public repository.
 

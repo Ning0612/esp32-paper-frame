@@ -884,8 +884,7 @@ esp_err_t config_handler(httpd_req_t* request)
         .carousel_random = carousel_random,
         .timezone = timezone_snapshot,
         .weather_configured = server_access_config.weather_configured,
-        .weather_api_key_set =
-            server_access_config.weather_settings.api_key[0] != '\0',
+        .weather_enabled = server_access_config.weather_settings.enabled,
         .weather_latitude_e6 = server_access_config.weather_settings.latitude_e6,
         .weather_longitude_e6 = server_access_config.weather_settings.longitude_e6,
         .weather_units = server_access_config.weather_settings.units,
@@ -1041,6 +1040,8 @@ esp_err_t process_carousel_config(
             "503 Service Unavailable",
             "{\"ok\":false,\"error\":\"carousel_config_busy\"}");
     }
+    const bool timezone_changed =
+        std::strcmp(server_access_config.timezone, candidate.timezone) != 0;
     server_access_config.refresh_minutes = candidate.refresh_minutes;
     server_access_config.carousel_random = random;
     std::memcpy(
@@ -1061,6 +1062,9 @@ esp_err_t process_carousel_config(
         candidate.timezone,
         timezone_offset_minutes);
     pf_runtime::coordinator().update_timezone_offset(timezone_offset_minutes);
+    if (timezone_changed) {
+        pf_weather::weather_worker().request_immediate_refresh();
+    }
 
     char response[160]{};
     std::snprintf(
@@ -1278,8 +1282,8 @@ esp_err_t process_weather_config(
     }
     std::memcpy(candidate.units, form.units, sizeof(candidate.units));
     std::memcpy(candidate.ntp_server, form.ntp_server, sizeof(candidate.ntp_server));
-    if (form.api_key_seen) {
-        std::memcpy(candidate.api_key, form.api_key, sizeof(candidate.api_key));
+    if (form.enabled_seen) {
+        candidate.enabled = form.enabled;
     }
     if (!pf_config::weather_settings_valid(candidate)) {
         return send_json(
@@ -1313,16 +1317,12 @@ esp_err_t process_weather_config(
     }
     server_access_config.weather_settings = candidate;
     server_access_config.weather_configured = true;
-    const bool api_key_set =
-        server_access_config.weather_settings.api_key[0] != '\0';
     xSemaphoreGive(weather_config_mutex);
     pf_weather::weather_worker().request_immediate_refresh();
     return send_json(
         request,
         nullptr,
-        api_key_set
-            ? "{\"ok\":true,\"data\":{\"saved\":true,\"api_key_set\":true}}"
-            : "{\"ok\":true,\"data\":{\"saved\":true,\"api_key_set\":false}}");
+        "{\"ok\":true,\"data\":{\"saved\":true}}");
 }
 
 void weather_config_task_entry(void* const context)

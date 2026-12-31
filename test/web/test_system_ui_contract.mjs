@@ -87,7 +87,7 @@ assert.deepEqual(navigationPages, [
 for (const [label, headingMarkup] of [
   ["A", '<h3 data-i18n="dashboard.card.display_title">電子紙與輪播</h3>'], ["B", '<h3 data-i18n="dashboard.card.capacity_title">容量與服務</h3>'], ["C", '<h3 data-i18n="dashboard.card.followup_title">後續模組</h3>'],
   ["A", '<h3 data-i18n="wifi.card.nearby_title">附近網路</h3>'], ["B", '<h3 data-i18n="wifi.card.credential_title">連線設定</h3>'],
-  ["A", "<h3>OpenWeatherMap</h3>"], ["B", '<h3 data-i18n="weather.card.map_title">拖曳地圖選點</h3>'], ["C", '<h3 data-i18n="weather.card.timezone_title">時區</h3>'], ["D", '<h3 data-i18n="weather.card.security_title">安全狀態</h3>'],
+  ["A", "<h3>Open-Meteo</h3>"], ["B", '<h3 data-i18n="weather.card.map_title">拖曳地圖選點</h3>'], ["C", '<h3 data-i18n="weather.card.timezone_title">時區</h3>'], ["D", '<h3 data-i18n="weather.card.status_title">服務狀態</h3>'],
   ["A", '<h3 data-i18n="environment.card.sensor_title">感測器設定</h3>'], ["B", '<h3 data-i18n="environment.card.reading_title">即時讀值</h3>'],
   ["A", '<h3 data-i18n="system.card.panel_title">面板與刷新</h3>'], ["B", '<h3 data-i18n="system.card.network_title">網路</h3>'], ["C", '<h3 data-i18n="system.card.capacity_title">容量與版本</h3>'],
   ["D", '<h3 data-i18n="system.card.ota_title">OTA 韌體更新</h3>'], ["E", '<h3 data-i18n="system.card.password_title">重設管理密碼</h3>'], ["F", '<h3 data-i18n="system.card.control_title">系統控制與最近事件</h3>'],

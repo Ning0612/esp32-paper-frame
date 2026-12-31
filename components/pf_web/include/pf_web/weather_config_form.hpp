@@ -20,8 +20,8 @@ enum class WeatherConfigParseStatus : std::uint8_t {
 };
 
 struct WeatherConfigForm {
-    bool api_key_seen = false;
-    char api_key[pf_config::kWeatherApiKeyCapacity]{};
+    bool enabled_seen = false;
+    bool enabled = false;
     char latitude_e6[16]{};
     char longitude_e6[16]{};
     char units[pf_config::kWeatherUnitsCapacity]{};
@@ -77,6 +77,7 @@ inline WeatherConfigParseStatus parse_weather_config_form(
 
     WeatherConfigForm candidate{};
     const pf_config::SecureZeroGuard candidate_guard(candidate);
+    char enabled[2]{};
     bool latitude_seen = false;
     bool longitude_seen = false;
     bool units_seen = false;
@@ -107,10 +108,10 @@ inline WeatherConfigParseStatus parse_weather_config_form(
         bool* seen = nullptr;
 
         if (name_length == 7U &&
-            std::memcmp(body + field_start, "api_key", 7U) == 0) {
-            destination_field = candidate.api_key;
-            destination_capacity = sizeof(candidate.api_key);
-            seen = &candidate.api_key_seen;
+            std::memcmp(body + field_start, "enabled", 7U) == 0) {
+            destination_field = enabled;
+            destination_capacity = sizeof(enabled);
+            seen = &candidate.enabled_seen;
         } else if (name_length == 11U &&
                    std::memcmp(body + field_start, "latitude_e6", 11U) == 0) {
             destination_field = candidate.latitude_e6;
@@ -151,6 +152,12 @@ inline WeatherConfigParseStatus parse_weather_config_form(
 
     if (!latitude_seen || !longitude_seen || !units_seen || !ntp_seen) {
         return WeatherConfigParseStatus::missing_field;
+    }
+    if (candidate.enabled_seen) {
+        if (enabled[0] != '0' && enabled[0] != '1') {
+            return WeatherConfigParseStatus::invalid_value;
+        }
+        candidate.enabled = enabled[0] == '1';
     }
     destination = candidate;
     return WeatherConfigParseStatus::ok;

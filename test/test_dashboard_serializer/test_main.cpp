@@ -184,7 +184,7 @@ void test_weather_reports_last_failure_reason_when_unavailable()
 {
     pf_runtime::RuntimeSnapshot data = snapshot();
     data.weather.has_observation = false;
-    data.weather.last_failure = pf_weather::Failure::api_key_invalid;
+    data.weather.last_failure = pf_weather::Failure::http_error;
 
     char output[2048]{};
     const pf_web::SerializeResult result = pf_web::serialize_status(
@@ -201,7 +201,7 @@ void test_weather_reports_last_failure_reason_when_unavailable()
     TEST_ASSERT_NOT_NULL(
         std::strstr(output, "\"temperature\":null"));
     TEST_ASSERT_NOT_NULL(
-        std::strstr(output, "\"last_failure\":\"api_key_invalid\""));
+        std::strstr(output, "\"last_failure\":\"http_error\""));
 }
 
 void test_sensors_report_readings_when_online()
@@ -582,7 +582,7 @@ void test_masked_config_never_returns_secret_values()
         .carousel_random = true,
         .timezone = "Asia/Taipei",
         .weather_configured = true,
-        .weather_api_key_set = true,
+        .weather_enabled = true,
         .weather_latitude_e6 = 25033000,
         .weather_longitude_e6 = 121565000,
         .weather_units = "metric",
@@ -602,6 +602,8 @@ void test_masked_config_never_returns_secret_values()
         sizeof(output));
 
     TEST_ASSERT_TRUE(result.ok);
+    TEST_ASSERT_NULL(std::strstr(output, "api_key"));
+    TEST_ASSERT_NOT_NULL(std::strstr(output, "\"weather\":{\"configured\":true,\"enabled\":true"));
     TEST_ASSERT_NOT_NULL(std::strstr(output, "\"ssid_set\":true"));
     TEST_ASSERT_NOT_NULL(
         std::strstr(output, "\"environment_enabled\":true"));
@@ -643,7 +645,7 @@ void test_unavailable_config_uses_null_for_unknown_refresh()
         .refresh_minutes = 0,
         .timezone = "unknown",
         .weather_configured = false,
-        .weather_api_key_set = false,
+        .weather_enabled = false,
         .weather_latitude_e6 = 0,
         .weather_longitude_e6 = 0,
         .weather_units = "unknown",
@@ -673,7 +675,7 @@ void test_masked_config_bounds_unterminated_text()
         .refresh_minutes = 0,
         .timezone = timezone,
         .weather_configured = false,
-        .weather_api_key_set = false,
+        .weather_enabled = false,
         .weather_latitude_e6 = 0,
         .weather_longitude_e6 = 0,
         .weather_units = "metric",

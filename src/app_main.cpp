@@ -72,7 +72,7 @@ bool first_image_ready_or_timed_out(
     // "Ready" means the guaranteed first weather attempt (WeatherWorker
     // fetches once as soon as time sync completes) has resolved one way
     // or the other -- a successful observation or a recorded failure
-    // (including an empty/invalid API key) both count; only "no attempt
+    // (including disabled weather) both count; only "no attempt
     // has completed yet" keeps this waiting.
     return snapshot.weather.has_observation ||
            snapshot.weather.last_failure != pf_weather::Failure::none;
@@ -317,6 +317,18 @@ pf_display::StatusBarContent build_status_bar_content()
             snapshot.weather.observation.icon,
             sizeof(content.icon_code));
         content.icon_code[sizeof(content.icon_code) - 1U] = '\0';
+        if (content.time_valid) {
+            const auto today = content.year * 10000U + content.month * 100U + content.day;
+            const auto& observation = snapshot.weather.observation;
+            for (auto i = pf_weather::first_future_day(observation, today);
+                 i < pf_weather::kForecastDays && content.forecast_count < 4U; ++i) {
+                const auto& day = observation.days[i];
+                auto& slot = content.forecast[content.forecast_count++];
+                slot.icon = pf_display::classify_icon_code(pf_weather::condition(day.code).icon);
+                slot.temperature = static_cast<int>(day.temperature);
+                slot.rain_percent = day.rain_percent;
+            }
+        }
     }
 
     const pf_sensors::EnvironmentDisplayDecision indoor_decision =
@@ -588,11 +600,9 @@ extern "C" void app_main()
     } else {
         ESP_LOGI(
             kTag,
-            "weather_settings_configured=%s api_key_set=%s",
+            "weather_settings_configured=%s enabled=%s",
             weather_settings_result.configured ? "true" : "false",
-            weather_settings_result.settings.api_key[0] != '\0'
-                ? "true"
-                : "false");
+            weather_settings_result.settings.enabled ? "true" : "false");
     }
     pf_config::SensorSettingsLoadResult sensor_settings_result =
         nvs_available

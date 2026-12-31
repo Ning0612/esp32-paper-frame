@@ -10,8 +10,8 @@
 namespace pf_config {
 
 inline constexpr std::uint32_t kWeatherSettingsMagic = 0x31574650U;
-inline constexpr std::uint16_t kWeatherSettingsVersion = 2U;
-inline constexpr std::size_t kWeatherApiKeyCapacity = 128U;
+inline constexpr std::uint16_t kWeatherSettingsVersion = 3U;
+inline constexpr std::size_t kLegacyKeyCapacity = 128U;
 inline constexpr std::size_t kWeatherUnitsCapacity = 9U;
 inline constexpr std::size_t kWeatherNtpServerCapacity = 64U;
 inline constexpr std::int32_t kMinimumLatitudeE6 = -90'000'000;
@@ -25,7 +25,7 @@ inline constexpr std::int32_t kMaximumLongitudeE6 = 180'000'000;
 struct WeatherSettings {
     std::int32_t latitude_e6 = 25'033'000;
     std::int32_t longitude_e6 = 121'565'000;
-    char api_key[kWeatherApiKeyCapacity]{};
+    bool enabled = false;
     char units[kWeatherUnitsCapacity] = "metric";
     char ntp_server[kWeatherNtpServerCapacity] = "pool.ntp.org";
 };
@@ -36,7 +36,8 @@ struct WeatherSettingsBlob {
     std::uint16_t reserved = 0U;
     std::int32_t latitude_e6 = 0;
     std::int32_t longitude_e6 = 0;
-    char api_key[kWeatherApiKeyCapacity]{};
+    // Keep the v2 wire layout for upgrades. New saves zero this region.
+    char legacy_key[kLegacyKeyCapacity]{};
     char units[kWeatherUnitsCapacity]{};
     char ntp_server[kWeatherNtpServerCapacity]{};
     std::uint32_t crc32 = 0U;
@@ -62,8 +63,6 @@ inline bool valid_weather_text(
 
 inline bool weather_settings_valid(const WeatherSettings& settings)
 {
-    const std::size_t api_key_length =
-        weather_text_length(settings.api_key, sizeof(settings.api_key));
     const std::size_t units_length =
         weather_text_length(settings.units, sizeof(settings.units));
     const bool units_valid =
@@ -75,11 +74,6 @@ inline bool weather_settings_valid(const WeatherSettings& settings)
            settings.latitude_e6 <= kMaximumLatitudeE6 &&
            settings.longitude_e6 >= kMinimumLongitudeE6 &&
            settings.longitude_e6 <= kMaximumLongitudeE6 &&
-           valid_weather_text(
-               settings.api_key,
-               sizeof(settings.api_key),
-               true) &&
-           (api_key_length == 0U || api_key_length >= 8U) &&
            units_valid &&
            valid_weather_text(
                settings.ntp_server,
@@ -121,7 +115,7 @@ inline std::uint32_t weather_settings_crc32(
     update_u16(blob.reserved);
     update_i32(blob.latitude_e6);
     update_i32(blob.longitude_e6);
-    for (const char value : blob.api_key) {
+    for (const char value : blob.legacy_key) {
         update(static_cast<std::uint8_t>(value));
     }
     for (const char value : blob.units) {
@@ -142,6 +136,7 @@ inline bool encode_weather_settings(
     }
     WeatherSettingsBlob candidate{};
     const SecureZeroGuard candidate_guard(candidate);
+    candidate.reserved = settings.enabled ? 1U : 0U;
     candidate.latitude_e6 = settings.latitude_e6;
     candidate.longitude_e6 = settings.longitude_e6;
     const auto copy_text = [](char* const destination,
@@ -157,8 +152,7 @@ inline bool encode_weather_settings(
         destination[length] = '\0';
         return true;
     };
-    if (!copy_text(candidate.api_key, sizeof(candidate.api_key), settings.api_key) ||
-        !copy_text(candidate.units, sizeof(candidate.units), settings.units) ||
+    if (!copy_text(candidate.units, sizeof(candidate.units), settings.units) ||
         !copy_text(candidate.ntp_server, sizeof(candidate.ntp_server), settings.ntp_server)) {
         return false;
     }
@@ -172,13 +166,24 @@ inline bool decode_weather_settings(
     WeatherSettings& destination)
 {
     if (blob.magic != kWeatherSettingsMagic ||
-        blob.version != kWeatherSettingsVersion ||
-        blob.reserved != 0U ||
+        (blob.version != 2U && blob.version != kWeatherSettingsVersion) ||
+        blob.reserved > (blob.version == 2U ? 0U : 1U) ||
         blob.crc32 != weather_settings_crc32(blob)) {
         return false;
     }
     WeatherSettings candidate{};
     const SecureZeroGuard candidate_guard(candidate);
+    // Preserve the old opt-in without copying a credential into runtime state.
+    if (blob.version == 2U) {
+        const auto length = weather_text_length(blob.legacy_key, sizeof(blob.legacy_key));
+        if (!valid_weather_text(blob.legacy_key, sizeof(blob.legacy_key), true) ||
+            (length != 0U && length < 8U)) {
+            return false;
+        }
+        candidate.enabled = length != 0U;
+    } else {
+        candidate.enabled = blob.reserved == 1U;
+    }
     candidate.latitude_e6 = blob.latitude_e6;
     candidate.longitude_e6 = blob.longitude_e6;
     const auto copy_text = [](char* const destination,
@@ -194,8 +199,7 @@ inline bool decode_weather_settings(
         destination[length] = '\0';
         return true;
     };
-    if (!copy_text(candidate.api_key, sizeof(candidate.api_key), blob.api_key) ||
-        !copy_text(candidate.units, sizeof(candidate.units), blob.units) ||
+    if (!copy_text(candidate.units, sizeof(candidate.units), blob.units) ||
         !copy_text(candidate.ntp_server, sizeof(candidate.ntp_server), blob.ntp_server)) {
         return false;
     }

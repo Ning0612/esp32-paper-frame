@@ -4,6 +4,8 @@
 - Date: 2026-07-31
 - Supersedes: none
 
+> 天氣 API、金鑰、預報狀態列與停用行為的變更見 [ADR-0021](0021-use-open-meteo-weather.md)。
+
 ## Context
 
 `docs/archive/IMPLEMENTATION_PLAN.md` 的 Gate G7（"OpenWeatherMap endpoint/version、

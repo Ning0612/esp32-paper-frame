@@ -5,7 +5,7 @@
 測試時，請以目前硬體 profile、命令與 acceptance 描述為準。歷史段落保留時間
 順序與測試結論；後續新增紀錄仍採 append-only，頂端索引代表目前狀態。
 
-## Current unresolved hardware evidence（2026-08-23）
+## Current unresolved hardware evidence（2027-01-01）
 
 本檔以下內容是 append-only 的歷史證據；本節只整理目前仍未閉環的項目，
 避免把早期「尚未驗證」誤讀成目前狀態，也避免把 host/build 結果當成實機
@@ -13,6 +13,7 @@
 
 | 領域 | 目前仍待驗證 | 主要歷史證據／對照段落 |
 | --- | --- | --- |
+| Phase 6 Open-Meteo | 待實機驗證 v2 設定升級與 v3 儲存、停用後停止取用、TLS 請求、斷線快取與橫直向四天預報。舊版四項錯誤分類的實機證據僅適用於 OpenWeatherMap | [ADR-0021](../adr/0021-use-open-meteo-weather.md) |
 | Phase 7 sensors | 感測器**行為**已於 2026-08-23 全部閉環（DHT22 讀值與兩條拔除降級路徑、雙通道 ADC 校正、AND 合併語意、AWAY/PRESENT 轉換含正式 180／30 計時、白屏與返回重繪）。仍待驗證：`SensorSettings` v1→v2 的實機 NVS 遷移；**啟用但實體未接線**的通道會讀到什麼（浮接 ADC，需實際拔線才能量）。只接一顆並**正確停用**另一通道的行為已於 2026-08-23 閉環 | 2026-08-23 Phase 7 感測器實機驗證 |
 | Welcome／重繪生命週期 | presence 返回時的 welcome 重畫（需感測器實際觸發 AWAY→PRESENT 且圖庫為空）；DHCP 續約導致位址變更時的重畫；welcome 刷新失敗後的 30 秒短重試（需刻意讓面板刷新失敗）。開機取得位址後的重畫已於 2026-08-23 閉環 | [ADR-0015](../adr/0015-first-image-waits-for-ntp-and-weather.md)；2026-08-23 空圖庫 welcome 重畫 |
 | AP grace policy | presence 例外（需感測器；5 分鐘切換、SSID 可讀性與 AP/Wi-Fi 併發刷新均已於 2026-08-20 處理） | 2026-08-20 AP 併發刷新；2026-08-20 破壞性測試 |

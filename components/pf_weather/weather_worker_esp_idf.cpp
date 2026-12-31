@@ -10,7 +10,6 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "pf_config/config_manager.hpp"
-#include "pf_config/secure_memory.hpp"
 #include "pf_network/network_service_esp_idf.hpp"
 #include "pf_runtime/runtime_coordinator.hpp"
 
@@ -214,7 +213,7 @@ void WeatherWorker::fetch_once()
     // of treating it as a fetch failure. A genuine NVS-level failure (e.g.
     // the namespace itself won't open) is not silently papered over the
     // same way: it still counts as Failure::network so a real storage
-    // problem isn't misreported as (say) an invalid API key.
+    // problem is still reported.
     const pf_config::WeatherSettingsLoadResult settings_result =
         pf_config::load_weather_settings();
     if (settings_result.error != ESP_OK &&
@@ -234,49 +233,26 @@ void WeatherWorker::fetch_once()
     }
     const pf_config::WeatherSettings& settings = settings_result.settings;
 
-    if (settings.api_key[0] == '\0') {
-        // No point spending a real HTTPS round trip: an empty key is
-        // guaranteed to come back 401. Record the state so the dashboard
-        // shows "not configured" and schedule no automatic retry --
-        // saving a valid key already wakes the worker via
-        // request_immediate_refresh(), so there is nothing to gain by
-        // polling on a timer for a key that clearly isn't there yet.
-        ESP_LOGW(kTag, "weather_api_key_not_configured; skipping fetch");
-        cache_.last_failure = pf_weather::Failure::api_key_invalid;
-        cache_.next_attempt_ms = pf_weather::kNoAutomaticRetry;
+    if (!settings.enabled) {
+        cache_ = {};
+        cache_.last_failure = Failure::disabled;
+        cache_.next_attempt_ms = kNoAutomaticRetry;
         publish();
         return;
     }
 
-    // Bounded, guaranteed-NUL-terminated local copies: WeatherSettings is
-    // decoded from NVS via a separate path and this function has no way
-    // to re-verify that contract, so it does not trust %s formatting
-    // fixed-size fields directly.
-    char api_key[sizeof(settings.api_key)]{};
-    const pf_config::SecureZeroGuard api_key_guard(api_key);
-    char units[sizeof(settings.units)]{};
-    bounded_copy(api_key, sizeof(api_key), settings.api_key);
-    bounded_copy(units, sizeof(units), settings.units);
-
-    // url_buffer_ embeds the API key in its query string; zero it once
-    // this function returns (any path) instead of leaving the key sitting
-    // in this member until the next fetch overwrites it.
-    const pf_config::SecureZeroGuard url_buffer_guard(url_buffer_);
-
-    // Language is fixed to English (ADR-0014): it is not user-configurable
-    // so the internal weather-condition/icon mapping only has one string
-    // table to stay in sync with.
-    const int url_written = std::snprintf(
-        url_buffer_,
-        sizeof(url_buffer_),
-        "https://api.openweathermap.org/data/2.5/weather"
-        "?lat=%.6f&lon=%.6f&appid=%s&units=%s&lang=en",
-        static_cast<double>(settings.latitude_e6) / 1000000.0,
-        static_cast<double>(settings.longitude_e6) / 1000000.0,
-        api_key,
-        units);
-    if (url_written < 0 ||
-        static_cast<std::size_t>(url_written) >= sizeof(url_buffer_)) {
+    int offset_minutes = 0;
+    {
+        pf_runtime::RuntimeSnapshot snapshot{};
+        if (!runtime_->read_snapshot(snapshot)) {
+            apply_failure(Failure::network);
+            return;
+        }
+        offset_minutes = snapshot.timezone_offset_minutes;
+    }
+    if (!forecast_url(url_buffer_, sizeof(url_buffer_),
+                      settings.latitude_e6, settings.longitude_e6,
+                      std::strcmp(settings.units, "imperial") == 0, offset_minutes)) {
         ESP_LOGW(kTag, "weather_url_build_failed_or_truncated");
         apply_failure(pf_weather::Failure::network);
         return;
@@ -315,16 +291,7 @@ void WeatherWorker::fetch_once()
             static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_DMA)),
             static_cast<unsigned>(
                 heap_caps_get_largest_free_block(MALLOC_CAP_DMA)));
-        // A failed perform() is not necessarily a transport problem. ESP-IDF
-        // returns ESP_ERR_NOT_SUPPORTED for any 401 whose response carries no
-        // WWW-Authenticate header (esp_http_client.c: the `auth_header ==
-        // NULL` branch), and OpenWeatherMap's "Invalid API key" reply is
-        // exactly that -- so a mistyped key used to surface as a network
-        // fault, pointing whoever is debugging at the Wi-Fi instead of at the
-        // key. The status line is already parsed by the time that branch
-        // returns; classify_perform_failure() decides what the recorded
-        // status means, including ESP-IDF's -1 "no response" sentinel (see
-        // its host tests).
+        // A failed transfer may still have received an HTTP status.
         const int failed_status = esp_http_client_get_status_code(client);
         const pf_weather::PerformFailure classified =
             pf_weather::classify_perform_failure(failed_status);
@@ -360,7 +327,7 @@ void WeatherWorker::fetch_once()
         return;
     }
 
-    const pf_weather::ParseResult parsed = pf_weather::parse_current_weather(
+    const pf_weather::ParseResult parsed = pf_weather::parse_weather_bundle(
         response_buffer_,
         response_length_);
     if (!parsed.ok()) {
@@ -381,7 +348,7 @@ void WeatherWorker::fetch_once()
         return;
     }
 
-    bounded_copy(cached_units_, sizeof(cached_units_), units);
+    bounded_copy(cached_units_, sizeof(cached_units_), settings.units);
     // No periodic follow-up: the next fetch is woken externally by
     // request_immediate_refresh() right after the carousel's next panel
     // refresh is accepted (see app_main.cpp), not by a user-configured
