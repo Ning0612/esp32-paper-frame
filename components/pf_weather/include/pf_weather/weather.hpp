@@ -2,7 +2,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <atomic>
 #include <mutex>
 
 namespace pf_weather {
@@ -63,38 +62,60 @@ struct Observation {
 // or 4 for dates outside the displayed window.
 std::size_t forecast_slot(std::uint32_t today, std::uint32_t date);
 
-// One worker owns an attempt from loading NVS through publication. A settings
-// save cancels queued work and waits for a synchronous HTTPS call to drain
-// before clearing the snapshot and acknowledging the change. No flash or
-// WebUI configuration locks may be held while waiting for this boundary.
+// State is protected only while scheduling or publishing. A second lock
+// serializes settings persistence with the GET write, never response reads.
+// When both locks are needed, always take send_mutex_ first.
 class FetchGate {
 public:
-    template <class Attempt>
-    void fetch(Attempt attempt)
+    template <class Action>
+    std::uint32_t inspect(Action action)
     {
-        std::lock_guard<std::mutex> lock(mutex_);
-        attempt(revision_.load());
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        action();
+        return revision_;
     }
 
-    template <class Transfer>
-    bool transfer(std::uint32_t revision, Transfer perform)
+    template <class Action>
+    bool commit(std::uint32_t revision, Action action)
     {
-        if (revision != revision_.load()) return false;
-        perform();
-        return revision == revision_.load();
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        if (revision != revision_) return false;
+        action();
+        return true;
     }
 
     template <class Invalidate>
     void change(Invalidate invalidate)
     {
+        std::lock_guard<std::mutex> lock(state_mutex_);
         ++revision_;
-        std::lock_guard<std::mutex> lock(mutex_);
         invalidate();
     }
 
+    template <class Send>
+    bool send(std::uint32_t revision, Send send_request)
+    {
+        std::lock_guard<std::mutex> lock(send_mutex_);
+        if (revision != inspect([] {})) return false;
+        send_request();
+        return true;
+    }
+
+    template <class Pause>
+    std::unique_lock<std::mutex> reserve_save(unsigned retries, Pause pause)
+    {
+        std::unique_lock<std::mutex> lock(send_mutex_, std::defer_lock);
+        while (!lock.try_lock() && retries > 0) {
+            --retries;
+            pause();
+        }
+        return lock;
+    }
+
 private:
-    std::mutex mutex_;
-    std::atomic<std::uint32_t> revision_{0};
+    std::mutex state_mutex_;
+    std::mutex send_mutex_;
+    std::uint32_t revision_ = 0;
 };
 
 struct ParseResult {
@@ -154,7 +175,7 @@ bool retry_due(const Cache& cache, std::uint64_t now_ms);
 // before a status code exists are always Failure::network).
 Failure classify_http_status(int status_code);
 
-// What a failed esp_http_client_perform() means, given the status code the
+// What a failed HTTP transfer means, given the status code the
 // client managed to record. Split out from the worker so the reasoning is
 // host-testable: the ESP-IDF path it guards cannot be exercised by the
 // native suite.
@@ -165,7 +186,7 @@ struct PerformFailure {
     bool reached_server = false;
 };
 
-// `status_code` is esp_http_client_get_status_code() after perform() returned
+// `status_code` is esp_http_client_get_status_code() after a transfer returned
 // something other than ESP_OK. ESP-IDF initialises it to -1 and only assigns
 // a real value once the status line is parsed, so anything <= 0 means no
 // response was ever received.

@@ -37,6 +37,8 @@ public:
     // submission, since there is no periodic timer of its own -- see
     // ADR-0014.
     void request_immediate_refresh();
+    // Hold the reservation across persistence and settings_changed().
+    std::unique_lock<std::mutex> reserve_settings_save();
     void settings_changed(bool enabled);
     void timezone_changed(pf_runtime::RuntimeCoordinator& runtime, int minutes);
 
@@ -50,13 +52,11 @@ private:
     static constexpr std::size_t kUrlCapacity = 320U;
 
     static void task_entry(void* context);
-    static esp_err_t http_event_handler(esp_http_client_event_t* event);
 
     void task_main();
     void wait_for_time_sync();
     void fetch_once(std::uint32_t revision);
     void clear_cache(bool enabled);
-    void apply_failure(pf_weather::Failure failure);
     void publish();
     void report_internet(bool reachable);
     static std::uint64_t now_ms_since_boot();
@@ -73,8 +73,6 @@ private:
     pf_weather::Cache cache_{};
     char cached_units_[pf_weather::kUnitsCapacity]{};
     char response_buffer_[kResponseBufferCapacity]{};
-    std::size_t response_length_ = 0U;
-    bool response_truncated_ = false;
     char url_buffer_[kUrlCapacity]{};
     // Set by request_immediate_refresh() (a different task) and consumed
     // by task_main(); an atomic keeps that cross-task signal race-free

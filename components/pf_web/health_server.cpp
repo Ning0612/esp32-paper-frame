@@ -1291,29 +1291,41 @@ esp_err_t process_weather_config(
             "422 Unprocessable Entity",
             "{\"ok\":false,\"error\":\"invalid_value\"}");
     }
+    auto& worker = pf_weather::weather_worker();
+    auto reservation = worker.reserve_settings_save();
+    if (!reservation) {
+        return send_json(
+            request,
+            "503 Service Unavailable",
+            "{\"ok\":false,\"error\":\"weather_config_busy\"}");
+    }
     if (!pf_runtime::coordinator().lock_flash_display(
             pdMS_TO_TICKS(10000U))) {
+        reservation.unlock();
         return send_json(
             request,
             "503 Service Unavailable",
             "{\"ok\":false,\"error\":\"flash_busy\"}");
     }
-    const esp_err_t saved = pf_config::save_weather_settings(candidate);
-    pf_runtime::coordinator().unlock_flash_display();
-    if (saved != ESP_OK) {
-        return send_json(
-            request,
-            "503 Service Unavailable",
-            "{\"ok\":false,\"error\":\"storage_unavailable\"}");
-    }
-    if (weather_config_mutex == nullptr ||
-        xSemaphoreTake(
-            weather_config_mutex,
-            pdMS_TO_TICKS(1000U)) != pdTRUE) {
+    // Acquire the snapshot lock before saving so an acquisition failure
+    // cannot leave NVS and the running worker on different settings.
+    if (xSemaphoreTake(weather_config_mutex, pdMS_TO_TICKS(1000U)) != pdTRUE) {
+        pf_runtime::coordinator().unlock_flash_display();
+        reservation.unlock();
         return send_json(
             request,
             "503 Service Unavailable",
             "{\"ok\":false,\"error\":\"weather_config_busy\"}");
+    }
+    const esp_err_t saved = pf_config::save_weather_settings(candidate);
+    pf_runtime::coordinator().unlock_flash_display();
+    if (saved != ESP_OK) {
+        xSemaphoreGive(weather_config_mutex);
+        reservation.unlock();
+        return send_json(
+            request,
+            "503 Service Unavailable",
+            "{\"ok\":false,\"error\":\"storage_unavailable\"}");
     }
     const auto& previous = server_access_config.weather_settings;
     const bool source_changed = previous.enabled != candidate.enabled ||
@@ -1324,10 +1336,11 @@ esp_err_t process_weather_config(
     server_access_config.weather_configured = true;
     xSemaphoreGive(weather_config_mutex);
     if (source_changed || !candidate.enabled) {
-        pf_weather::weather_worker().settings_changed(candidate.enabled);
+        worker.settings_changed(candidate.enabled);
     } else {
-        pf_weather::weather_worker().request_immediate_refresh();
+        worker.request_immediate_refresh();
     }
+    reservation.unlock();
     return send_json(
         request,
         nullptr,

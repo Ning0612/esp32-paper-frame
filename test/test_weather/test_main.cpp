@@ -38,34 +38,49 @@ void test_open_meteo_bundle_and_future_days()
 
 void test_disable_fences_send_and_drops_in_flight_result()
 {
-    for (bool in_flight : {false, true}) {
-        pf_weather::FetchGate gate;
-        bool sent = false;
-        bool published = false;
-        bool cleared = false;
-        std::thread save;
-        gate.fetch([&](std::uint32_t revision) {
-            auto disable = [&] {
-                save = std::thread([&] { gate.change([&] { cleared = true; }); });
-                // Wait until the settings task has actually invalidated us.
-                while (gate.transfer(revision, [] {})) std::this_thread::yield();
-            };
-            if (!in_flight) disable();
-            published = gate.transfer(revision, [&] {
-                sent = true;
-                if (in_flight) disable();
-            });
+    pf_weather::FetchGate gate;
+    const auto revision = gate.inspect([] {});
+    bool sent = false;
+    bool published = false;
+    {
+        auto save = gate.reserve_save(0, [] {});
+        TEST_ASSERT_TRUE(save.owns_lock());
+        gate.change([] {});
+    }
+    TEST_ASSERT_FALSE(gate.send(revision, [&] { sent = true; }));
+    TEST_ASSERT_FALSE(sent);
+
+    const auto current = gate.inspect([] {});
+    TEST_ASSERT_TRUE(gate.send(current, [&] { sent = true; }));
+    // A blocked response or completed parse must not block the save.
+    {
+        auto save = gate.reserve_save(0, [] {});
+        TEST_ASSERT_TRUE(save.owns_lock());
+        gate.change([] {});
+    }
+    TEST_ASSERT_FALSE(gate.commit(current, [&] { published = true; }));
+    TEST_ASSERT_FALSE(published);
+    TEST_ASSERT_TRUE(gate.commit(gate.inspect([] {}), [&] { published = true; }));
+    TEST_ASSERT_TRUE(published);
+}
+
+void test_save_wait_is_bounded_while_sending()
+{
+    pf_weather::FetchGate gate;
+    unsigned pauses = 0;
+    bool reserved = false;
+    const auto revision = gate.inspect([] {});
+    gate.send(revision, [&] {
+        std::thread save([&] {
+            auto lock = gate.reserve_save(3, [&] { ++pauses; });
+            reserved = lock.owns_lock();
         });
         save.join();
-        TEST_ASSERT_EQUAL(in_flight, sent);
-        TEST_ASSERT_FALSE(published);
-        TEST_ASSERT_TRUE(cleared);
-        bool fresh = false;
-        gate.fetch([&](std::uint32_t revision) {
-            fresh = gate.transfer(revision, [] {});
-        });
-        TEST_ASSERT_TRUE(fresh);
-    }
+    });
+    TEST_ASSERT_FALSE(reserved);
+    TEST_ASSERT_EQUAL_UINT(3, pauses);
+    auto retry = gate.reserve_save(0, [] {});
+    TEST_ASSERT_TRUE(retry.owns_lock());
 }
 
 void test_forecasts_keep_their_calendar_slots()
@@ -318,6 +333,7 @@ int main()
     UNITY_BEGIN();
     RUN_TEST(test_open_meteo_bundle_and_future_days);
     RUN_TEST(test_disable_fences_send_and_drops_in_flight_result);
+    RUN_TEST(test_save_wait_is_bounded_while_sending);
     RUN_TEST(test_forecasts_keep_their_calendar_slots);
     RUN_TEST(test_wmo_groups_and_unknown_code);
     RUN_TEST(test_keyless_url_units_and_offset);
