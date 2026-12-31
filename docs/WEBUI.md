@@ -37,8 +37,8 @@ API route、handler、access policy 與 WebUI 按鈕，細節見
 | `GET /api/v1/status` | 已登入 | 完整初版 runtime snapshot、容量與尚未提供功能的 `null` 狀態 |
 | `GET /api/v1/config` | 已登入 | 遮蔽後設定；秘密只回傳 `*_set` 布林值 |
 | `POST /api/v1/config` | 已登入 + CSRF | 以 `random=true|false&refresh_minutes=10..1440` 非同步保存輪播模式與間隔 |
-| `GET /api/v1/weather/config` | 已登入 | 天氣／NTP 設定；API key 只回傳 `api_key_set` |
-| `POST /api/v1/weather/config` | 已登入 + CSRF | 以 form body 保存天氣／NTP 設定 |
+| `GET /api/v1/weather/config` | 已登入 | 回傳天氣開關、座標、單位與 NTP 伺服器 |
+| `POST /api/v1/weather/config` | 已登入 + CSRF | 用表單儲存 [Open-Meteo 設定](WEATHER.md)，`enabled=1` 啟用，`enabled=0` 停用 |
 | `GET /api/v1/wifi/scan` | 首次 provisioning AP 或已登入 | 掃描結果 |
 | `POST /api/v1/wifi/config` | 首次 provisioning AP，或已登入 + CSRF | 交易式保存 Wi‑Fi 憑證 |
 | `GET /api/v1/images` | 已登入 | 讀取目前 catalog；只回傳安全 metadata |

@@ -6,6 +6,8 @@
   `WeatherSettings` 的 `location`/`language` 欄位；該 ADR 其餘內容如
   endpoint、TLS trust、cache schema、SNTP、Internet 可達性訊號不受影響）
 
+> 天氣 API、金鑰、預報狀態列與停用行為的變更見 [ADR-0021](0021-use-open-meteo-weather.md)。
+
 ## Context
 
 ADR-0005 當初刻意選擇讓天氣更新頻率由使用者設定的

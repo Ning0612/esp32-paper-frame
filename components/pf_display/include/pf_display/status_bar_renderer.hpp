@@ -64,6 +64,13 @@ struct StatusBarContent {
     bool weather_stale = false;
     int temperature_rounded = 0;
     char icon_code[8]{};
+    struct Forecast {
+        WeatherIconId icon = WeatherIconId::unknown;
+        int temperature = 0;
+        std::uint8_t rain_percent = 0;
+    };
+    Forecast forecast[4]{};
+    std::size_t forecast_count = 0;
 
     bool indoor_available = false;
     bool indoor_stale = false;
@@ -151,6 +158,51 @@ inline bool render_status_bar(
             "%d^ %d%%",
             content.indoor_temperature_rounded,
             content.indoor_humidity_rounded);
+    }
+
+    // A bundle shares the same 40px strip with date, IP and indoor readings.
+    // Stack the existing groups in the left half. Each future day gets 1/8.
+    if (content.weather_available && content.forecast_count > 0 &&
+        view.width() >= 480U && bar_height == kStatusBarHeight) {
+        const std::size_t slot = view.width() / 8U;
+        const std::size_t scale = slot >= 96U ? 3U : 2U;
+        const std::size_t top = (20U - kGlyphHeight * scale) / 2U;
+        const auto line = [&](std::size_t x, std::size_t y, const char* text,
+                              bool stale, std::size_t available) {
+            const auto length = std::strlen(text);
+            const auto size = text_width(length + (stale ? 1U : 0U), scale) <= available
+                ? scale : scale - 1U;
+            draw_text(view, x, y, text, Color::black, size);
+            if (stale) {
+                draw_text(view, x + text_width(length, size) + size, y, "*", Color::red, size);
+            }
+        };
+        line(1U, top, date_text, false, 2U * slot - 2U);
+        line(1U, top + 20U, ip_text, false, 2U * slot - 2U);
+        const auto current_x = 2U * slot + 2U;
+        const auto current_size = scale == 3U ? 36U : 26U;
+        draw_weather_icon(view, current_x, (40U - current_size) / 2U,
+                          classify_icon_code(content.icon_code), current_size);
+        const auto text_x = current_x + current_size + 2U;
+        line(text_x, content.indoor_available ? top : top + 10U, temperature_text,
+             content.weather_stale, 4U * slot - text_x);
+        if (content.indoor_available) {
+            line(text_x, top + 20U, indoor_text, content.indoor_stale, 4U * slot - text_x);
+        }
+
+        for (std::size_t i = 0; i < content.forecast_count && i < 4U; ++i) {
+            const auto& day = content.forecast[i];
+            if (day.icon == WeatherIconId::unknown) continue;
+            const auto x = (4U + i) * slot;
+            const auto size = scale == 3U ? 32U : 24U;
+            draw_weather_icon(view, x, (40U - size) / 2U, day.icon, size);
+            char mean[12]{}, rain[8]{};
+            std::snprintf(mean, sizeof(mean), "%d^", day.temperature);
+            std::snprintf(rain, sizeof(rain), "%u%%", static_cast<unsigned>(day.rain_percent));
+            line(x + size + 2U, top, mean, false, slot - size - 4U);
+            line(x + size + 2U, top + 20U, rain, false, slot - size - 4U);
+        }
+        return true;
     }
 
     const std::size_t group_count =

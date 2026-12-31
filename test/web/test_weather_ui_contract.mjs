@@ -8,7 +8,8 @@ assert.ok(html.includes('data-view="weather"'));
 assert.ok(html.includes('id="weather-view"'));
 for (const id of [
   "weather-form",
-  "weather-api-key",
+  "weather-enabled",
+  "weather-refresh",
   "weather-latitude",
   "weather-longitude",
   "weather-units",
@@ -25,13 +26,17 @@ for (const id of [
 ]) {
   assert.ok(html.includes(`id="${id}"`), `missing ${id}`);
 }
-for (const id of ["weather-interval", "weather-location", "weather-language"]) {
+for (const id of ["weather-api-key", "weather-api-key-state", "weather-interval", "weather-location", "weather-language"]) {
   assert.ok(!html.includes(`id="${id}"`), `stale field still present: ${id}`);
 }
 assert.ok(!html.includes("10⁶"), "stale e6-scaled lat/lon label still present");
+assert.ok(html.includes("Open-Meteo"));
+assert.ok(!js.includes("api_key"));
 assert.ok(js.includes("/api/v1/weather/config"));
 assert.ok(js.includes('"X-CSRF-Token": csrfToken'));
 assert.ok(js.includes("tile.openstreetmap.org"));
 assert.ok(js.includes("drawGraticule"));
 assert.ok(js.includes("loadDeviceTimezone"));
+assert.ok(js.includes('$("#weather-refresh").addEventListener("click", loadDashboard)'));
+assert.ok(html.includes('data-i18n="weather.ntp_hint"'));
 console.log("weather_ui_contract: 6 checks passed");

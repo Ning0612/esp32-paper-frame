@@ -35,7 +35,7 @@
   const weatherView = $("#weather-view");
   const imageView = $("#image-view");
   const weatherForm = $("#weather-form");
-  const weatherApiKey = $("#weather-api-key");
+  const weatherEnabled = $("#weather-enabled");
   const weatherLatitude = $("#weather-latitude");
   const weatherLongitude = $("#weather-longitude");
   const weatherUnits = $("#weather-units");
@@ -325,7 +325,22 @@
       stale: t("enum.weather.stale"),
       unavailable: t("dashboard.weather_not_available"),
     };
-    $("#weather-state").textContent = weatherLabels[(data.weather || {}).state] || t("common.unknown");
+    const weather = data.weather || {};
+    const state = weather.last_failure === "disabled"
+      ? t("enum.weather.disabled")
+      : weatherLabels[weather.state] || t("common.unknown");
+    const conditions = {
+      Clear: t("weather.Clear"), Clouds: t("weather.Clouds"), Fog: t("weather.Fog"),
+      Drizzle: t("weather.Drizzle"), Rain: t("weather.Rain"), Snow: t("weather.Snow"),
+      Thunderstorm: t("weather.Thunderstorm"),
+    };
+    const unit = weather.units === "imperial" ? "°F" : "°C";
+    const summary = Number.isFinite(weather.temperature)
+      ? [conditions[weather.description], weather.temperature + " " + unit, state].filter(Boolean).join(" · ")
+      : state;
+    $("#weather-state").textContent = summary;
+    $("#weather-cache-state").textContent = summary;
+    $("#weather-ntp-state").textContent = labelState(network.sntp);
     $("#sensor-state").textContent = data.sensors && data.sensors.temperature_c != null
       ? `${data.sensors.temperature_c} °C`
       : labelSensorStatus((data.sensors || {}).environment_status);
@@ -708,9 +723,8 @@
         weather.longitude_e6 != null ? (weather.longitude_e6 / 1e6).toFixed(6) : "";
       weatherUnits.value = weather.units || "metric";
       weatherNtpServer.value = weather.ntp_server || "pool.ntp.org";
-      weatherApiKey.value = "";
+      weatherEnabled.checked = weather.enabled === true;
       $("#weather-config-state").textContent = weather.configured ? t("weather.config_state.saved") : t("weather.config_state.default");
-      $("#weather-api-key-state").textContent = weather.api_key_set ? t("weather.api_key_state.set") : t("weather.api_key_state.unset");
       weatherStatus.textContent = t("weather.status.loaded");
       weatherMap.setCoordinates(weatherLatitude.value, weatherLongitude.value);
     } catch (error) {
@@ -734,6 +748,7 @@
       // only the input field itself shows plain decimal degrees.
       latitude_e6: String(Math.round(Number(latitudeDegrees) * 1e6)),
       longitude_e6: String(Math.round(Number(longitudeDegrees) * 1e6)),
+      enabled: weatherEnabled.checked ? "1" : "0",
       units: weatherUnits.value,
       ntp_server: weatherNtpServer.value.trim(),
     };
@@ -741,7 +756,6 @@
     weatherStatus.className = "save-status";
     weatherStatus.textContent = t("weather.status.saving");
     try {
-      if (weatherApiKey.value.trim()) values.api_key = weatherApiKey.value.trim();
       const response = await fetch("/api/v1/weather/config", {
         method: "POST",
         headers: {
@@ -758,7 +772,8 @@
       if (!response.ok || !payload.ok) throw new Error(payload.error || "weather_save_failed");
       weatherStatus.className = "save-status success";
       weatherStatus.textContent = t("weather.status.saved");
-      await loadWeatherConfig();
+      $("#weather-config-state").textContent = t("weather.config_state.saved");
+      loadDashboard();
     } catch (error) {
       weatherStatus.className = "save-status error";
       weatherStatus.textContent = t("common.save_failed", { reason: error.message || t("common.retry_later") });
@@ -2239,6 +2254,7 @@
     if (refresh && view === "weather") {
       loadWeatherConfig();
       loadDeviceTimezone();
+      loadDashboard();
     }
     if (refresh && view === "image") {
       loadImageLibrary();
@@ -2250,6 +2266,7 @@
 
   $$(".nav-link[data-view]").forEach((link) => link.addEventListener("click", () => showView(link.dataset.view)));
   refreshDashboard.addEventListener("click", () => loadDashboard());
+  $("#weather-refresh").addEventListener("click", loadDashboard);
   imageSourceInput.addEventListener("change", () => {
     clearImageSourceDragState();
     void selectImageFile(imageSourceInput.files[0]);

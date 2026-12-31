@@ -884,8 +884,7 @@ esp_err_t config_handler(httpd_req_t* request)
         .carousel_random = carousel_random,
         .timezone = timezone_snapshot,
         .weather_configured = server_access_config.weather_configured,
-        .weather_api_key_set =
-            server_access_config.weather_settings.api_key[0] != '\0',
+        .weather_enabled = server_access_config.weather_settings.enabled,
         .weather_latitude_e6 = server_access_config.weather_settings.latitude_e6,
         .weather_longitude_e6 = server_access_config.weather_settings.longitude_e6,
         .weather_units = server_access_config.weather_settings.units,
@@ -1041,6 +1040,8 @@ esp_err_t process_carousel_config(
             "503 Service Unavailable",
             "{\"ok\":false,\"error\":\"carousel_config_busy\"}");
     }
+    const bool timezone_changed =
+        std::strcmp(server_access_config.timezone, candidate.timezone) != 0;
     server_access_config.refresh_minutes = candidate.refresh_minutes;
     server_access_config.carousel_random = random;
     std::memcpy(
@@ -1060,7 +1061,10 @@ esp_err_t process_carousel_config(
     pf_config::parse_timezone_offset_minutes(
         candidate.timezone,
         timezone_offset_minutes);
-    pf_runtime::coordinator().update_timezone_offset(timezone_offset_minutes);
+    if (timezone_changed) {
+        pf_weather::weather_worker().timezone_changed(
+            pf_runtime::coordinator(), timezone_offset_minutes);
+    }
 
     char response[160]{};
     std::snprintf(
@@ -1278,8 +1282,8 @@ esp_err_t process_weather_config(
     }
     std::memcpy(candidate.units, form.units, sizeof(candidate.units));
     std::memcpy(candidate.ntp_server, form.ntp_server, sizeof(candidate.ntp_server));
-    if (form.api_key_seen) {
-        std::memcpy(candidate.api_key, form.api_key, sizeof(candidate.api_key));
+    if (form.enabled_seen) {
+        candidate.enabled = form.enabled;
     }
     if (!pf_config::weather_settings_valid(candidate)) {
         return send_json(
@@ -1287,42 +1291,61 @@ esp_err_t process_weather_config(
             "422 Unprocessable Entity",
             "{\"ok\":false,\"error\":\"invalid_value\"}");
     }
-    if (!pf_runtime::coordinator().lock_flash_display(
-            pdMS_TO_TICKS(10000U))) {
-        return send_json(
-            request,
-            "503 Service Unavailable",
-            "{\"ok\":false,\"error\":\"flash_busy\"}");
-    }
-    const esp_err_t saved = pf_config::save_weather_settings(candidate);
-    pf_runtime::coordinator().unlock_flash_display();
-    if (saved != ESP_OK) {
-        return send_json(
-            request,
-            "503 Service Unavailable",
-            "{\"ok\":false,\"error\":\"storage_unavailable\"}");
-    }
-    if (weather_config_mutex == nullptr ||
-        xSemaphoreTake(
-            weather_config_mutex,
-            pdMS_TO_TICKS(1000U)) != pdTRUE) {
+    auto& worker = pf_weather::weather_worker();
+    auto reservation = worker.reserve_settings_save();
+    if (!reservation) {
         return send_json(
             request,
             "503 Service Unavailable",
             "{\"ok\":false,\"error\":\"weather_config_busy\"}");
     }
+    if (!pf_runtime::coordinator().lock_flash_display(
+            pdMS_TO_TICKS(10000U))) {
+        reservation.unlock();
+        return send_json(
+            request,
+            "503 Service Unavailable",
+            "{\"ok\":false,\"error\":\"flash_busy\"}");
+    }
+    // Acquire the snapshot lock before saving so an acquisition failure
+    // cannot leave NVS and the running worker on different settings.
+    if (weather_config_mutex == nullptr ||
+        xSemaphoreTake(weather_config_mutex, pdMS_TO_TICKS(1000U)) != pdTRUE) {
+        pf_runtime::coordinator().unlock_flash_display();
+        reservation.unlock();
+        return send_json(
+            request,
+            "503 Service Unavailable",
+            "{\"ok\":false,\"error\":\"weather_config_busy\"}");
+    }
+    const esp_err_t saved = pf_config::save_weather_settings(candidate);
+    pf_runtime::coordinator().unlock_flash_display();
+    if (saved != ESP_OK) {
+        xSemaphoreGive(weather_config_mutex);
+        reservation.unlock();
+        return send_json(
+            request,
+            "503 Service Unavailable",
+            "{\"ok\":false,\"error\":\"storage_unavailable\"}");
+    }
+    const auto& previous = server_access_config.weather_settings;
+    const bool source_changed = previous.enabled != candidate.enabled ||
+        previous.latitude_e6 != candidate.latitude_e6 ||
+        previous.longitude_e6 != candidate.longitude_e6 ||
+        std::strcmp(previous.units, candidate.units) != 0;
     server_access_config.weather_settings = candidate;
     server_access_config.weather_configured = true;
-    const bool api_key_set =
-        server_access_config.weather_settings.api_key[0] != '\0';
     xSemaphoreGive(weather_config_mutex);
-    pf_weather::weather_worker().request_immediate_refresh();
+    if (source_changed || !candidate.enabled) {
+        worker.settings_changed(candidate.enabled);
+    } else {
+        worker.request_immediate_refresh();
+    }
+    reservation.unlock();
     return send_json(
         request,
         nullptr,
-        api_key_set
-            ? "{\"ok\":true,\"data\":{\"saved\":true,\"api_key_set\":true}}"
-            : "{\"ok\":true,\"data\":{\"saved\":true,\"api_key_set\":false}}");
+        "{\"ok\":true,\"data\":{\"saved\":true}}");
 }
 
 void weather_config_task_entry(void* const context)

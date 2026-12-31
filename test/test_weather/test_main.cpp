@@ -1,5 +1,7 @@
 #include <cstdint>
+#include <cstring>
 #include <string>
+#include <thread>
 
 #include <unity.h>
 
@@ -10,97 +12,145 @@ extern "C" void tearDown() {}
 
 namespace {
 
-const char kResponse[] =
-    R"json({"cod":200,"dt":1710000000,"name":"Taipei","main":{"temp":27.4,"humidity":80},"weather":[{"id":500,"description":"light rain","icon":"10d"}]})json";
+const char kResponse[] = R"json({
+    "current_units":{"temperature_2m":"°C","weather_code":"wmo code"},
+    "current":{"temperature_2m":27.4,"weather_code":61,"relative_humidity_2m":80},
+    "daily":{"time":["2026-12-30","2026-12-31","2027-01-01","2027-01-02","2027-01-03"],
+             "weather_code":[0,48,55,86,99],
+             "temperature_2m_mean":[12.8,-2.6,14.4,17.0,16.3],
+             "precipitation_probability_max":[100,59,3,35,null]}
+})json";
 
-void test_openweather_response_parses_required_fields()
+void test_open_meteo_bundle_and_future_days()
 {
-    const pf_weather::ParseResult result =
-        pf_weather::parse_current_weather(kResponse, sizeof(kResponse) - 1U);
-
+    const auto result = pf_weather::parse_weather_bundle(kResponse, sizeof(kResponse) - 1U);
     TEST_ASSERT_TRUE(result.ok());
-    TEST_ASSERT_EQUAL_FLOAT(27.4F, result.observation.temperature);
-    TEST_ASSERT_EQUAL_INT16(80, result.observation.humidity_percent);
-    TEST_ASSERT_EQUAL_INT32(500, result.observation.weather_id);
-    TEST_ASSERT_EQUAL_UINT64(1710000000U, result.observation.observed_at_epoch_s);
-    TEST_ASSERT_EQUAL_STRING("light rain", result.observation.description);
-    TEST_ASSERT_EQUAL_STRING("10d", result.observation.icon);
-    TEST_ASSERT_EQUAL_STRING("Taipei", result.observation.location);
+    const auto& observation = result.observation;
+    TEST_ASSERT_EQUAL_FLOAT(27.4F, observation.temperature);
+    TEST_ASSERT_EQUAL_INT16(80, observation.humidity_percent);
+    TEST_ASSERT_EQUAL_STRING("Rain", observation.description);
+    TEST_ASSERT_EQUAL_STRING("10d", observation.icon);
+    TEST_ASSERT_EQUAL_UINT32(20270101, observation.days[2].date);
+    TEST_ASSERT_EQUAL_FLOAT(-2.6F, observation.days[1].temperature);
+    TEST_ASSERT_EQUAL_UINT8(59, observation.days[1].rain_percent);
+    TEST_ASSERT_EQUAL_UINT8(0, observation.days[4].rain_percent);
 }
 
-void test_api_rejection_and_malformed_payload_fail_closed()
+void test_disable_fences_send_and_drops_in_flight_result()
 {
-    const std::string rejected =
-        R"json({"cod":"401","message":"Invalid API key"})json";
-    const pf_weather::ParseResult rejected_result =
-        pf_weather::parse_current_weather(rejected.data(), rejected.size());
-    TEST_ASSERT_EQUAL_INT(
-        static_cast<int>(pf_weather::ParseError::api_rejected),
-        static_cast<int>(rejected_result.error));
+    pf_weather::FetchGate gate;
+    const auto revision = gate.inspect([] {});
+    bool sent = false;
+    bool published = false;
+    {
+        auto save = gate.reserve_save(0, [] {});
+        TEST_ASSERT_TRUE(save.owns_lock());
+        gate.change([] {});
+    }
+    TEST_ASSERT_FALSE(gate.send(revision, [&] { sent = true; }));
+    TEST_ASSERT_FALSE(sent);
 
-    const std::string missing =
-        R"json({"cod":200,"main":{"humidity":80},"weather":[]})json";
-    const pf_weather::ParseResult missing_result =
-        pf_weather::parse_current_weather(missing.data(), missing.size());
-    TEST_ASSERT_FALSE(missing_result.ok());
-    TEST_ASSERT_NOT_EQUAL(
-        static_cast<int>(pf_weather::ParseError::none),
-        static_cast<int>(missing_result.error));
+    const auto current = gate.inspect([] {});
+    TEST_ASSERT_TRUE(gate.send(current, [&] { sent = true; }));
+    // A blocked response or completed parse must not block the save.
+    {
+        auto save = gate.reserve_save(0, [] {});
+        TEST_ASSERT_TRUE(save.owns_lock());
+        gate.change([] {});
+    }
+    TEST_ASSERT_FALSE(gate.commit(current, [&] { published = true; }));
+    TEST_ASSERT_FALSE(published);
+    TEST_ASSERT_TRUE(gate.commit(gate.inspect([] {}), [&] { published = true; }));
+    TEST_ASSERT_TRUE(published);
 }
 
-void test_parser_rejects_truncated_strings_and_integer_overflow()
+void test_save_wait_is_bounded_while_sending()
 {
-    const std::string truncated =
-        R"json({"cod":200,"dt":1710000000,"main":{"temp":27.4,"humidity":80},"weather":[{"id":500,"description":"broken})json";
-    const pf_weather::ParseResult truncated_result =
-        pf_weather::parse_current_weather(
-            truncated.data(),
-            truncated.size());
-    TEST_ASSERT_FALSE(truncated_result.ok());
-
-    const std::string overflow =
-        R"json({"cod":200,"dt":9223372036854775808,"main":{"temp":27.4,"humidity":80},"weather":[{"id":500,"description":"rain","icon":"10d"}]})json";
-    const pf_weather::ParseResult overflow_result =
-        pf_weather::parse_current_weather(overflow.data(), overflow.size());
-    TEST_ASSERT_EQUAL_INT(
-        static_cast<int>(pf_weather::ParseError::invalid_value),
-        static_cast<int>(overflow_result.error));
+    pf_weather::FetchGate gate;
+    unsigned pauses = 0;
+    bool reserved = false;
+    const auto revision = gate.inspect([] {});
+    gate.send(revision, [&] {
+        std::thread save([&] {
+            auto lock = gate.reserve_save(3, [&] { ++pauses; });
+            reserved = lock.owns_lock();
+        });
+        save.join();
+    });
+    TEST_ASSERT_FALSE(reserved);
+    TEST_ASSERT_EQUAL_UINT(3, pauses);
+    auto retry = gate.reserve_save(0, [] {});
+    TEST_ASSERT_TRUE(retry.owns_lock());
 }
 
-void test_parser_does_not_take_values_from_nested_objects()
+void test_forecasts_keep_their_calendar_slots()
 {
-    const std::string nested =
-        R"json({"cod":200,"dt":1710000000,"main":{"nested":{"temp":27.4},"humidity":80},"weather":[{"id":500,"description":"rain","icon":"10d"}]})json";
-    const pf_weather::ParseResult result =
-        pf_weather::parse_current_weather(nested.data(), nested.size());
-    TEST_ASSERT_EQUAL_INT(
-        static_cast<int>(pf_weather::ParseError::invalid_value),
-        static_cast<int>(result.error));
+    TEST_ASSERT_EQUAL_UINT(0, pf_weather::forecast_slot(20261231, 20270101));
+    TEST_ASSERT_EQUAL_UINT(1, pf_weather::forecast_slot(20261231, 20270102));
+    TEST_ASSERT_EQUAL_UINT(3, pf_weather::forecast_slot(20240227, 20240302));
+    TEST_ASSERT_EQUAL_UINT(0, pf_weather::forecast_slot(20230228, 20230301));
+    TEST_ASSERT_EQUAL_UINT(4, pf_weather::forecast_slot(20261231, 20261231));
+    TEST_ASSERT_EQUAL_UINT(4, pf_weather::forecast_slot(20270101, 20261231));
+    TEST_ASSERT_EQUAL_UINT(4, pf_weather::forecast_slot(20261231, 20270105));
 }
 
-void test_parser_rejects_number_prefixes_with_trailing_garbage()
+void test_wmo_groups_and_unknown_code()
 {
-    const std::string bad_temperature =
-        R"json({"cod":200,"dt":1710000000,"main":{"temp":27.4junk,"humidity":80},"weather":[{"id":500,"description":"rain","icon":"10d"}]})json";
-    const pf_weather::ParseResult temperature_result =
-        pf_weather::parse_current_weather(
-            bad_temperature.data(),
-            bad_temperature.size());
-    TEST_ASSERT_FALSE(temperature_result.ok());
+    TEST_ASSERT_EQUAL_STRING("01d", pf_weather::condition(0).icon);
+    TEST_ASSERT_EQUAL_STRING("03d", pf_weather::condition(1).icon);
+    TEST_ASSERT_EQUAL_STRING("03d", pf_weather::condition(100).icon);
+    TEST_ASSERT_EQUAL_STRING("50d", pf_weather::condition(45).icon);
+    TEST_ASSERT_EQUAL_STRING("09d", pf_weather::condition(57).icon);
+    TEST_ASSERT_EQUAL_STRING("10d", pf_weather::condition(82).icon);
+    TEST_ASSERT_EQUAL_STRING("13d", pf_weather::condition(85).icon);
+    TEST_ASSERT_EQUAL_STRING("11d", pf_weather::condition(96).icon);
+}
 
-    const std::string bad_timestamp =
-        R"json({"cod":200,"dt":1710000000x,"main":{"temp":27.4,"humidity":80},"weather":[{"id":500,"description":"rain","icon":"10d"}]})json";
-    const pf_weather::ParseResult timestamp_result =
-        pf_weather::parse_current_weather(
-            bad_timestamp.data(),
-            bad_timestamp.size());
-    TEST_ASSERT_FALSE(timestamp_result.ok());
+void test_keyless_url_units_and_offset()
+{
+    char url[320]{};
+    TEST_ASSERT_TRUE(pf_weather::forecast_url(url, sizeof(url), 25033000, -121565000, false, 480));
+    TEST_ASSERT_NOT_NULL(std::strstr(url, "https://api.open-meteo.com/v1/forecast?latitude=25.033000&longitude=-121.565000"));
+    TEST_ASSERT_NOT_NULL(std::strstr(url, "current=temperature_2m,weather_code"));
+    TEST_ASSERT_NOT_NULL(std::strstr(url, "daily=weather_code,temperature_2m_mean,precipitation_probability_max&forecast_days=5"));
+    TEST_ASSERT_NOT_NULL(std::strstr(url, "timezone=Etc/GMT-8"));
+    TEST_ASSERT_NULL(std::strstr(url, "appid"));
+    TEST_ASSERT_TRUE(pf_weather::forecast_url(url, sizeof(url), 0, 0, true, -300));
+    TEST_ASSERT_NOT_NULL(std::strstr(url, "timezone=Etc/GMT%2B5"));
+    TEST_ASSERT_NOT_NULL(std::strstr(url, "temperature_unit=fahrenheit"));
+    TEST_ASSERT_TRUE(pf_weather::forecast_url(url, sizeof(url), 0, 0, false, 345));
+    TEST_ASSERT_NOT_NULL(std::strstr(url, "timezone=auto"));
+    TEST_ASSERT_FALSE(pf_weather::forecast_url(url, 16, 0, 0, false, 0));
+}
+
+void test_malformed_or_partial_bundle_is_not_published()
+{
+    const auto rejects = [](const char* find, const char* replacement) {
+        std::string body(kResponse);
+        body.replace(body.find(find), std::strlen(find), replacement);
+        TEST_ASSERT_FALSE(pf_weather::parse_weather_bundle(body.data(), body.size()).ok());
+    };
+    rejects("27.4", "27.4junk");
+    rejects("27.4", "1e400");
+    rejects("27.4", "null");
+    rejects("\"temperature_2m\":27.4", "\"nested\":{\"temperature_2m\":27.4}");
+    rejects("61", "9223372036854775808");
+    rejects("48,55", "48");
+    rejects("12.8", "null");
+    rejects("2027-01-02", "2027-02-30");
+    rejects("100,59", "101,59");
+    rejects("35,null", "35");
+    rejects("35,null", "35,1,2");
+    rejects("]}", "]");
+    const std::string error = R"({"error":true,"reason":"invalid"})";
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(pf_weather::ParseError::api_rejected),
+        static_cast<int>(pf_weather::parse_weather_bundle(error.data(), error.size()).error));
 }
 
 void test_cache_preserves_last_success_and_backs_off_failures()
 {
     const pf_weather::ParseResult parsed =
-        pf_weather::parse_current_weather(kResponse, sizeof(kResponse) - 1U);
+        pf_weather::parse_weather_bundle(kResponse, sizeof(kResponse) - 1U);
     TEST_ASSERT_TRUE(parsed.ok());
 
     // An explicit interval: the firmware itself passes UINT64_MAX (no
@@ -142,7 +192,7 @@ void test_cache_preserves_last_success_and_backs_off_failures()
 void test_record_success_honors_custom_interval()
 {
     const pf_weather::ParseResult parsed =
-        pf_weather::parse_current_weather(kResponse, sizeof(kResponse) - 1U);
+        pf_weather::parse_weather_bundle(kResponse, sizeof(kResponse) - 1U);
     TEST_ASSERT_TRUE(parsed.ok());
 
     pf_weather::Cache cache{};
@@ -159,7 +209,7 @@ void test_record_success_honors_custom_interval()
 void test_record_success_can_schedule_no_automatic_retry()
 {
     const pf_weather::ParseResult parsed =
-        pf_weather::parse_current_weather(kResponse, sizeof(kResponse) - 1U);
+        pf_weather::parse_weather_bundle(kResponse, sizeof(kResponse) - 1U);
     TEST_ASSERT_TRUE(parsed.ok());
 
     pf_weather::Cache cache{};
@@ -197,12 +247,12 @@ void test_classify_perform_failure_separates_transport_from_http()
     TEST_ASSERT_FALSE(none.reached_server);
 
     // 401 without WWW-Authenticate makes ESP-IDF abandon perform() before the
-    // normal status handling runs; a rejected key must not read as a network
+    // normal status handling runs; an HTTP error must not read as a network
     // fault, and the server plainly answered.
     const pf_weather::PerformFailure unauthorized =
         pf_weather::classify_perform_failure(401);
     TEST_ASSERT_EQUAL_INT(
-        static_cast<int>(pf_weather::Failure::api_key_invalid),
+        static_cast<int>(pf_weather::Failure::http_error),
         static_cast<int>(unauthorized.failure));
     TEST_ASSERT_TRUE(unauthorized.reached_server);
 
@@ -266,7 +316,7 @@ void test_classify_http_status_maps_known_and_unknown_codes()
         static_cast<int>(pf_weather::Failure::none),
         static_cast<int>(pf_weather::classify_http_status(200)));
     TEST_ASSERT_EQUAL_INT(
-        static_cast<int>(pf_weather::Failure::api_key_invalid),
+        static_cast<int>(pf_weather::Failure::http_error),
         static_cast<int>(pf_weather::classify_http_status(401)));
     TEST_ASSERT_EQUAL_INT(
         static_cast<int>(pf_weather::Failure::http_error),
@@ -281,11 +331,13 @@ void test_classify_http_status_maps_known_and_unknown_codes()
 int main()
 {
     UNITY_BEGIN();
-    RUN_TEST(test_openweather_response_parses_required_fields);
-    RUN_TEST(test_api_rejection_and_malformed_payload_fail_closed);
-    RUN_TEST(test_parser_rejects_truncated_strings_and_integer_overflow);
-    RUN_TEST(test_parser_does_not_take_values_from_nested_objects);
-    RUN_TEST(test_parser_rejects_number_prefixes_with_trailing_garbage);
+    RUN_TEST(test_open_meteo_bundle_and_future_days);
+    RUN_TEST(test_disable_fences_send_and_drops_in_flight_result);
+    RUN_TEST(test_save_wait_is_bounded_while_sending);
+    RUN_TEST(test_forecasts_keep_their_calendar_slots);
+    RUN_TEST(test_wmo_groups_and_unknown_code);
+    RUN_TEST(test_keyless_url_units_and_offset);
+    RUN_TEST(test_malformed_or_partial_bundle_is_not_published);
     RUN_TEST(test_cache_preserves_last_success_and_backs_off_failures);
     RUN_TEST(test_record_success_honors_custom_interval);
     RUN_TEST(test_record_success_can_schedule_no_automatic_retry);

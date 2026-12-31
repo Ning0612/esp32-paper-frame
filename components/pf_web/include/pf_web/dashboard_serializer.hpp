@@ -29,7 +29,7 @@ struct MaskedConfig {
     bool carousel_random;
     const char* timezone;
     bool weather_configured;
-    bool weather_api_key_set;
+    bool weather_enabled;
     std::int32_t weather_latitude_e6;
     std::int32_t weather_longitude_e6;
     const char* weather_units;
@@ -913,7 +913,7 @@ inline SerializeResult serialize_masked_config(
         "\"management_password_set\":%s,\"display\":{"
         "\"refresh_minutes\":%s,\"random\":%s},\"time\":{"
         "\"timezone\":\"%s\"},\"weather\":{"
-        "\"configured\":%s,\"api_key_set\":%s,"
+        "\"configured\":%s,\"enabled\":%s,"
         "\"latitude_e6\":%ld,\"longitude_e6\":%ld,"
         "\"units\":\"%s\","
         "\"ntp_server\":\"%s\"},\"sensors\":{"
@@ -928,7 +928,7 @@ inline SerializeResult serialize_masked_config(
         config.carousel_random ? "true" : "false",
         timezone,
         config.weather_configured ? "true" : "false",
-        config.weather_api_key_set ? "true" : "false",
+        config.weather_enabled ? "true" : "false",
         static_cast<long>(config.weather_latitude_e6),
         static_cast<long>(config.weather_longitude_e6),
         units,
