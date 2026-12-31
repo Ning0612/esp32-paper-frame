@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <optional>
 
 #include "esp_crt_bundle.h"
 #include "esp_heap_caps.h"
@@ -203,10 +204,13 @@ void WeatherWorker::report_internet(const bool reachable)
 
 void WeatherWorker::fetch_once(std::uint32_t revision)
 {
-    auto fail = [&](Failure failure) {
+    // Local failures carry no reachability signal. Enqueue network events
+    // under the same revision check as the weather snapshot.
+    auto fail = [&](Failure failure, std::optional<bool> reachable = std::nullopt) {
         gate_.commit(revision, [&] {
             record_failure(cache_, failure, now_ms_since_boot());
             publish();
+            if (reachable.has_value()) report_internet(*reachable);
         });
     };
     // A recoverable schema-mismatch load failure (e.g. a pre-upgrade blob
@@ -324,10 +328,9 @@ void WeatherWorker::fetch_once(std::uint32_t revision)
             ESP_LOGW(kTag, "weather_http_status=%d", failed_status);
         }
         esp_http_client_cleanup(client);
-        fail(classified.failure);
         // Any HTTP status proves the request left the LAN; only a failure
         // with no response at all says the internet is unreachable.
-        report_internet(classified.reached_server);
+        fail(classified.failure, classified.reached_server);
         return;
     }
     const int status_code = esp_http_client_get_status_code(client);
@@ -337,8 +340,7 @@ void WeatherWorker::fetch_once(std::uint32_t revision)
         pf_weather::classify_http_status(status_code);
     if (http_failure != pf_weather::Failure::none) {
         ESP_LOGW(kTag, "weather_http_status=%d", status_code);
-        fail(http_failure);
-        report_internet(true);
+        fail(http_failure, true);
         return;
     }
 
@@ -349,26 +351,24 @@ void WeatherWorker::fetch_once(std::uint32_t revision)
             kTag,
             "weather_parse_failed=%s",
             pf_weather::to_string(parsed.error));
-        fail(pf_weather::Failure::parse_error);
-        report_internet(true);
+        fail(pf_weather::Failure::parse_error, true);
         return;
     }
 
     const std::time_t wall_clock_now = std::time(nullptr);
     if (wall_clock_now == static_cast<std::time_t>(-1)) {
         ESP_LOGW(kTag, "weather_wall_clock_unavailable");
-        fail(pf_weather::Failure::parse_error);
-        report_internet(true);
+        fail(pf_weather::Failure::parse_error, true);
         return;
     }
 
-    report_internet(true);
     gate_.commit(revision, [&] {
         bounded_copy(cached_units_, sizeof(cached_units_), settings.units);
         // ADR-0014: wait for the next panel refresh after a success.
         record_success(cache_, parsed.observation, static_cast<std::uint64_t>(wall_clock_now),
                        now_ms_since_boot(), kNoAutomaticRetry);
         publish();
+        report_internet(true);
     });
 }
 

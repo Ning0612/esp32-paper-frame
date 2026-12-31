@@ -1309,7 +1309,8 @@ esp_err_t process_weather_config(
     }
     // Acquire the snapshot lock before saving so an acquisition failure
     // cannot leave NVS and the running worker on different settings.
-    if (xSemaphoreTake(weather_config_mutex, pdMS_TO_TICKS(1000U)) != pdTRUE) {
+    if (weather_config_mutex == nullptr ||
+        xSemaphoreTake(weather_config_mutex, pdMS_TO_TICKS(1000U)) != pdTRUE) {
         pf_runtime::coordinator().unlock_flash_display();
         reservation.unlock();
         return send_json(
