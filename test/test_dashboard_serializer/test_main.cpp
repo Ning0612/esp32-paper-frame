@@ -282,9 +282,32 @@ void test_sensors_report_reading_when_light_clipped()
     TEST_ASSERT_NOT_NULL(std::strstr(output, "\"light_adc\":5"));
 }
 
+void test_sensors_hide_yesterdays_stats_before_the_next_sample()
+{
+    pf_runtime::RuntimeSnapshot data = snapshot();
+    data.time_sync = pf_runtime::TimeSyncState::synced;
+    constexpr std::uint64_t midnight = 20000ULL * 86400U;
+    pf_sensors::record_environment_success(
+        data.environment, {22.5F, 57.9F}, midnight - 1U, 1000U);
+    pf_sensors::record_daily_reading(
+        data.environment_daily, data.environment.reading, midnight - 1U);
+    data.environment_status = pf_sensors::SensorStatus::online;
+    char output[1024]{};
+    TEST_ASSERT_TRUE(pf_web::serialize_sensors(
+        data, true, midnight, output, sizeof(output)).ok);
+    TEST_ASSERT_NOT_NULL(std::strstr(output, "\"temperature_c\":22.5"));
+    TEST_ASSERT_NOT_NULL(std::strstr(output, "\"temperature_min_c\":null"));
+    TEST_ASSERT_NOT_NULL(std::strstr(output, "\"humidity_avg_percent\":null"));
+    data.time_sync = pf_runtime::TimeSyncState::unsynced;
+    TEST_ASSERT_TRUE(pf_web::serialize_sensors(
+        data, true, midnight - 1U, output, sizeof(output)).ok);
+    TEST_ASSERT_NOT_NULL(std::strstr(output, "\"temperature_min_c\":null"));
+}
+
 void test_serialize_sensors_reports_readings_and_daily_stats()
 {
     pf_runtime::RuntimeSnapshot data = snapshot();
+    data.time_sync = pf_runtime::TimeSyncState::synced;
     data.environment.has_reading = true;
     data.environment.reading.temperature_c = 24.4F;
     data.environment.reading.humidity_percent = 62.5F;
@@ -309,6 +332,9 @@ void test_serialize_sensors_reports_readings_and_daily_stats()
     TEST_ASSERT_NOT_NULL(std::strstr(output, "\"stale\":false"));
     TEST_ASSERT_NOT_NULL(
         std::strstr(output, "\"temperature_min_c\":24.4"));
+    TEST_ASSERT_NOT_NULL(std::strstr(output, "\"last_success_epoch_s\":1700000000"));
+    TEST_ASSERT_NOT_NULL(std::strstr(output, "\"consecutive_failures\":0"));
+    TEST_ASSERT_NOT_NULL(std::strstr(output, "\"last_failure\":\"none\""));
     // Channel 2 is the brighter of the two (+500 vs -766 against its own
     // threshold), so it is the one keeping the device awake and the one
     // presence acted on.
@@ -479,6 +505,7 @@ void test_serialize_sensors_marks_a_failed_sensors_reading_stale()
     // One failed read: the sensor has stopped answering, but the cache is
     // still well inside its max age.
     data.environment.consecutive_failures = 1U;
+    data.environment.last_failure = pf_sensors::EnvironmentFailure::read_error;
     data.environment_status = pf_sensors::SensorStatus::stale;
 
     char output[1024]{};
@@ -491,6 +518,9 @@ void test_serialize_sensors_marks_a_failed_sensors_reading_stale()
     TEST_ASSERT_NULL(std::strstr(output, "\"stale\":false"));
     // The value itself is still served -- flagged, not fabricated away.
     TEST_ASSERT_NOT_NULL(std::strstr(output, "\"temperature_c\":26.8"));
+
+    TEST_ASSERT_NOT_NULL(std::strstr(output, "\"consecutive_failures\":1"));
+    TEST_ASSERT_NOT_NULL(std::strstr(output, "\"last_failure\":\"read_error\""));
 
     // The dashboard summary has no room for a qualifier, so there it is
     // dropped rather than rendered as a bare "26.8 °C" that reads as the
@@ -506,6 +536,25 @@ void test_serialize_sensors_marks_a_failed_sensors_reading_stale()
         std::strstr(status_output, "\"temperature_c\":null"));
     TEST_ASSERT_NOT_NULL(
         std::strstr(status_output, "\"humidity_percent\":null"));
+}
+
+void test_sensors_hide_expired_fallback_after_a_long_outage()
+{
+    auto data = snapshot();
+    pf_sensors::record_environment_success(data.environment, {22.5F, 57.9F}, 0U, 0U);
+    pf_sensors::record_environment_failure(
+        data.environment, pf_sensors::EnvironmentFailure::not_detected, 120000U);
+    data.environment_status = pf_sensors::environment_cached_status(
+        data.environment, 3600001U);
+    char output[2048]{};
+    TEST_ASSERT_TRUE(pf_web::serialize_sensors(
+        data, true, 0U, output, sizeof(output)).ok);
+    TEST_ASSERT_NOT_NULL(std::strstr(output, "\"status\":\"not_detected\""));
+    TEST_ASSERT_NOT_NULL(std::strstr(output, "\"temperature_c\":null"));
+    TEST_ASSERT_NOT_NULL(std::strstr(output, "\"last_success_epoch_s\":null"));
+    TEST_ASSERT_TRUE(pf_web::serialize_status(
+        data, true, 3600001U, 0U, output, sizeof(output)).ok);
+    TEST_ASSERT_NOT_NULL(std::strstr(output, "\"humidity_percent\":null"));
 }
 
 void test_sensors_hide_stale_reading_after_environment_disabled()
@@ -547,6 +596,9 @@ void test_sensors_hide_stale_reading_after_environment_disabled()
     TEST_ASSERT_NOT_NULL(
         std::strstr(sensors_output, "\"temperature_min_c\":null"));
     TEST_ASSERT_NOT_NULL(std::strstr(sensors_output, "\"stale\":false"));
+    TEST_ASSERT_NOT_NULL(std::strstr(sensors_output, "\"last_success_epoch_s\":null"));
+    TEST_ASSERT_NOT_NULL(std::strstr(sensors_output, "\"consecutive_failures\":null"));
+    TEST_ASSERT_NOT_NULL(std::strstr(sensors_output, "\"last_failure\":null"));
 }
 
 void test_device_is_safe_and_uses_snapshot_capacity()
@@ -841,6 +893,7 @@ int main(int, char**)
     RUN_TEST(test_sensors_report_readings_when_online);
     RUN_TEST(test_sensors_report_null_readings_when_disabled_or_not_online);
     RUN_TEST(test_sensors_report_reading_when_light_clipped);
+    RUN_TEST(test_sensors_hide_yesterdays_stats_before_the_next_sample);
     RUN_TEST(test_serialize_sensors_reports_readings_and_daily_stats);
     RUN_TEST(test_serialize_sensors_lets_one_lit_channel_win);
     RUN_TEST(test_serialize_sensors_reports_reading_when_light_clipped);
@@ -848,6 +901,7 @@ int main(int, char**)
     RUN_TEST(test_serialize_sensors_ignores_a_missing_second_channel);
     RUN_TEST(test_serialize_sensors_reports_null_when_never_read);
     RUN_TEST(test_serialize_sensors_marks_a_failed_sensors_reading_stale);
+    RUN_TEST(test_sensors_hide_expired_fallback_after_a_long_outage);
     RUN_TEST(test_sensors_hide_stale_reading_after_environment_disabled);
     RUN_TEST(test_device_is_safe_and_uses_snapshot_capacity);
     RUN_TEST(test_masked_config_never_returns_secret_values);

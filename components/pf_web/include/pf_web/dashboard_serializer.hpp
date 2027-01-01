@@ -225,8 +225,7 @@ inline SerializeResult serialize_status(
     // environment page still shows the value with its stale flag.
     const bool environment_reading_visible =
         snapshot_valid && snapshot.environment.has_reading &&
-        snapshot.environment_status != pf_sensors::SensorStatus::disabled &&
-        snapshot.environment_status != pf_sensors::SensorStatus::stale;
+        snapshot.environment_status == pf_sensors::SensorStatus::online;
     char environment_temperature[16]{};
     char environment_humidity[16]{};
     char light_adc[16]{};
@@ -612,18 +611,13 @@ inline SerializeResult serialize_sensors(
     // stale/historical value as if it were current); the cache itself is
     // intentionally not wiped so a re-enable can resume backoff/daily-
     // stat state.
-    const bool environment_has_reading =
-        !environment_disabled && snapshot.environment.has_reading;
-    // Derived from the published status rather than recomputed here, so the
-    // two cannot disagree by construction. Recomputing looked equivalent
-    // but was not: the status comes from a snapshot the sensor task wrote
-    // up to a tick ago, while this runs at request time, so the two could
-    // straddle the cache-age boundary. It also disagreed before the first
-    // SNTP sync, where environment_stale() treats an epoch of 0 as old even
-    // though the reading had just been taken.
-    const bool environment_stale_flag =
-        environment_has_reading &&
-        snapshot.environment_status == pf_sensors::SensorStatus::stale;
+    // Share the display's published status. Rechecking the clock in the
+    // request could cross the expiry boundary after the last sensor tick.
+    const auto display = pf_sensors::environment_display_decision(
+        snapshot_valid && snapshot.environment.has_reading,
+        snapshot.environment_status);
+    const bool environment_has_reading = display.available;
+    const bool environment_stale_flag = display.stale;
     // "Decision-capable" (online, or clipped against a rail -- ADR-0020)
     // covers every status that carries a real raw_filtered; only a channel
     // with no reading at all serves null here.
@@ -662,6 +656,21 @@ inline SerializeResult serialize_sensors(
         std::snprintf(humidity_percent, sizeof(humidity_percent), "null");
     }
 
+    char last_success[24] = "null";
+    char failures[16] = "null";
+    char last_failure[24] = "null";
+    if (!environment_disabled) {
+        const auto& cache = snapshot.environment;
+        if (cache.has_reading && cache.last_success_epoch_s != 0U) {
+            std::snprintf(last_success, sizeof(last_success), "%llu",
+                          static_cast<unsigned long long>(cache.last_success_epoch_s));
+        }
+        std::snprintf(failures, sizeof(failures), "%u",
+                      static_cast<unsigned>(cache.consecutive_failures));
+        std::snprintf(last_failure, sizeof(last_failure), "\"%s\"",
+                      pf_sensors::to_string(cache.last_failure));
+    }
+
     char today_temp_min[16]{};
     char today_temp_max[16]{};
     char today_temp_avg[16]{};
@@ -670,6 +679,10 @@ inline SerializeResult serialize_sensors(
     char today_humidity_avg[16]{};
     const bool has_daily =
         !environment_disabled &&
+        snapshot.time_sync == pf_runtime::TimeSyncState::synced &&
+        now_epoch_s != 0U && snapshot.environment_daily.has_day &&
+        snapshot.environment_daily.day_index ==
+            pf_sensors::epoch_seconds_to_day_index(now_epoch_s) &&
         snapshot.environment_daily.temperature_c.has_samples;
     if (has_daily) {
         std::snprintf(
@@ -815,6 +828,7 @@ inline SerializeResult serialize_sensors(
         "{\"ok\":true,\"data\":{\"environment\":{"
         "\"status\":\"%s\",\"gpio\":6,\"driver\":\"dht22\","
         "\"temperature_c\":%s,\"humidity_percent\":%s,\"stale\":%s,"
+        "\"last_success_epoch_s\":%s,\"consecutive_failures\":%s,\"last_failure\":%s,"
         "\"today\":{\"temperature_min_c\":%s,\"temperature_max_c\":%s,"
         "\"temperature_avg_c\":%s,\"humidity_min_percent\":%s,"
         "\"humidity_max_percent\":%s,\"humidity_avg_percent\":%s}},"
@@ -826,6 +840,9 @@ inline SerializeResult serialize_sensors(
         temperature_c,
         humidity_percent,
         environment_stale_flag ? "true" : "false",
+        last_success,
+        failures,
+        last_failure,
         today_temp_min,
         today_temp_max,
         today_temp_avg,

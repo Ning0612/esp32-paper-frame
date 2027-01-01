@@ -208,6 +208,7 @@ void SensorTask::sample_environment(
     const pf_config::SensorSettings& settings)
 {
     if (!settings.environment_enabled) {
+        pause_environment(environment_cache_);
         environment_status_ = pf_sensors::SensorStatus::disabled;
         if (runtime_ != nullptr) {
             runtime_->update_environment(
@@ -217,35 +218,27 @@ void SensorTask::sample_environment(
     }
 
     const std::uint64_t now_ms = now_ms_since_boot();
-    const std::uint64_t now_epoch_s =
-        static_cast<std::uint64_t>(std::time(nullptr));
-
-    if (pf_sensors::environment_retry_due(environment_cache_, now_ms)) {
-        pf_sensors::EnvironmentReading reading{};
-        const bool ok = environment_sensor_.read(reading);
-        if (ok) {
-            pf_sensors::record_environment_success(
-                environment_cache_, reading, now_epoch_s, now_ms);
-            pf_sensors::record_daily_reading(
-                environment_daily_, reading, now_epoch_s);
-            environment_status_ = pf_sensors::SensorStatus::online;
+    if (environment_retry_due(environment_cache_, now_ms)) {
+        EnvironmentReading reading{};
+        const auto failure = environment_sensor_.read_with_diagnostics(reading);
+        if (failure == EnvironmentFailure::none) {
+            // A valid measurement does not require Wi-Fi. Only attach a
+            // calendar date once the device clock has synchronized.
+            pf_runtime::RuntimeSnapshot snapshot{};
+            const bool synced = runtime_ != nullptr &&
+                runtime_->read_snapshot(snapshot) &&
+                snapshot.time_sync == pf_runtime::TimeSyncState::synced;
+            const auto epoch = synced ? std::time(nullptr) : 0;
+            const auto epoch_s = epoch > 0 ? static_cast<std::uint64_t>(epoch) : 0U;
+            record_environment_success(environment_cache_, reading, epoch_s, now_ms);
+            if (epoch_s != 0U) {
+                record_daily_reading(environment_daily_, reading, epoch_s);
+            }
         } else {
-            pf_sensors::record_environment_failure(
-                environment_cache_,
-                pf_sensors::EnvironmentFailure::not_detected,
-                now_ms);
-            environment_status_ = environment_cache_.has_reading
-                                       ? pf_sensors::SensorStatus::stale
-                                       : pf_sensors::SensorStatus::not_detected;
+            record_environment_failure(environment_cache_, failure, now_ms);
         }
-    } else {
-        // Not a retry tick. The status still has to account for failures
-        // already recorded, not just the cache age -- otherwise a sensor
-        // that has stopped answering reads back as `online` on every tick
-        // between retries for the whole cache window.
-        environment_status_ = pf_sensors::environment_cached_status(
-            environment_cache_, now_epoch_s);
     }
+    environment_status_ = environment_cached_status(environment_cache_, now_ms);
 
     if (runtime_ != nullptr) {
         runtime_->update_environment(

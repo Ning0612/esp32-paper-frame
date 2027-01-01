@@ -883,7 +883,7 @@
       environmentStatus.className = "save-status error";
       environmentStatus.textContent = t("environment.status.load_failed", { reason: error.message || t("common.retry_later") });
     }
-    await loadSensorReadings();
+    if (await loadSensorReadings() === false) return;
     // Only the readings are polled, never the config: re-fetching the config
     // would overwrite the threshold/duration inputs and silently discard
     // whatever the user was in the middle of typing.
@@ -920,20 +920,29 @@
     }, environmentPollMs);
   }
 
+  let sensorRequestPending = false;
   async function loadSensorReadings() {
+    if (sensorRequestPending) return;
+    sensorRequestPending = true;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 8000);
     try {
-      const response = await fetch("/api/v1/sensors", { cache: "no-store" });
+      const response = await fetch("/api/v1/sensors", {
+        cache: "no-store", signal: controller.signal,
+      });
       if (response.status === 401) {
         // The session expired underneath the poll; stop rather than
         // retrying every 3 s forever against an endpoint that will keep
         // refusing.
         stopEnvironmentPoll();
         showAuthForm(true);
-        return;
+        return false;
       }
       const payload = await response.json();
-      if (!response.ok || !payload.data) return;
-      const environment = payload.data.environment || {};
+      if (!response.ok || !payload.data?.environment?.status) {
+        throw new Error("sensor_read_failed");
+      }
+      const environment = payload.data.environment;
       const light = payload.data.light || {};
       $("#environment-reading-status").textContent = labelSensorStatus(environment.status);
       $("#environment-temperature").textContent = environment.temperature_c == null ? "—" : `${environment.temperature_c} °C`;
@@ -969,8 +978,17 @@
         : t("environment.light_channel_number", { number: light.deciding_channel });
       $("#presence-state").textContent = labelSensorStatus(payload.data.presence);
     } catch (error) {
-      // Live readings are a best-effort overlay; config load already
-      // reported an error if the device is unreachable.
+      // A failed HTTP request says nothing about the sensor hardware.
+      // Clear only the live panel and keep any unsaved settings intact.
+      $("#environment-reading-status").textContent = t("environment.status.unavailable");
+      for (const id of ["environment-temperature", "environment-humidity",
+        "environment-today-temperature", "light1-reading-status", "light1-raw",
+        "light2-reading-status", "light2-raw", "light-deciding-channel", "presence-state"]) {
+        $("#" + id).textContent = "—";
+      }
+    } finally {
+      clearTimeout(timeout);
+      sensorRequestPending = false;
     }
   }
 
