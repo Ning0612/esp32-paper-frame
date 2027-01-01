@@ -858,15 +858,27 @@
     return labels[status] || status || t("common.unknown");
   }
 
+  let sensorRequest = null;
+  let sensorConfigRequest = null;
   async function loadEnvironmentConfig() {
+    if (currentView !== "environment" || appShell.hidden) return;
+    // A slow settings request must not block the live panel.
+    startEnvironmentPoll();
+    const controller = new AbortController();
+    sensorConfigRequest = controller;
+    const timeout = setTimeout(() => controller.abort(), 8000);
     environmentStatus.textContent = t("environment.status.loading");
     try {
-      const response = await fetch("/api/v1/sensors/config", { cache: "no-store" });
-      const payload = await response.json();
+      const response = await fetch("/api/v1/sensors/config", {
+        cache: "no-store", signal: controller.signal,
+      });
+      if (sensorConfigRequest !== controller) return;
       if (response.status === 401) {
         showAuthForm(true);
         return;
       }
+      const payload = await response.json();
+      if (sensorConfigRequest !== controller) return;
       if (!response.ok || !payload.data || !payload.data.sensors) {
         throw new Error(payload.error || "sensor_config_failed");
       }
@@ -880,14 +892,13 @@
       returnDuration.value = sensors.return_duration_s ?? 30;
       environmentStatus.textContent = t("common.settings_loaded");
     } catch (error) {
+      if (sensorConfigRequest !== controller) return;
       environmentStatus.className = "save-status error";
       environmentStatus.textContent = t("environment.status.load_failed", { reason: error.message || t("common.retry_later") });
+    } finally {
+      clearTimeout(timeout);
+      if (sensorConfigRequest === controller) sensorConfigRequest = null;
     }
-    if (await loadSensorReadings() === false) return;
-    // Only the readings are polled, never the config: re-fetching the config
-    // would overwrite the threshold/duration inputs and silently discard
-    // whatever the user was in the middle of typing.
-    startEnvironmentPoll();
   }
 
   // The device samples both light channels every 2 s and reports them
@@ -900,6 +911,10 @@
   const environmentPollMs = 3000;
 
   function stopEnvironmentPoll() {
+    sensorRequest?.abort();
+    sensorRequest = null;
+    sensorConfigRequest?.abort();
+    sensorConfigRequest = null;
     if (environmentPollTimer) {
       clearInterval(environmentPollTimer);
       environmentPollTimer = null;
@@ -908,6 +923,7 @@
 
   function startEnvironmentPoll() {
     stopEnvironmentPoll();
+    loadSensorReadings();
     environmentPollTimer = setInterval(() => {
       if (currentView !== "environment") {
         stopEnvironmentPoll();
@@ -920,25 +936,26 @@
     }, environmentPollMs);
   }
 
-  let sensorRequestPending = false;
   async function loadSensorReadings() {
-    if (sensorRequestPending) return;
-    sensorRequestPending = true;
+    if (sensorRequest) return;
     const controller = new AbortController();
+    sensorRequest = controller;
     const timeout = setTimeout(() => controller.abort(), 8000);
     try {
       const response = await fetch("/api/v1/sensors", {
         cache: "no-store", signal: controller.signal,
       });
+      if (sensorRequest !== controller) return;
       if (response.status === 401) {
         // The session expired underneath the poll; stop rather than
         // retrying every 3 s forever against an endpoint that will keep
         // refusing.
         stopEnvironmentPoll();
         showAuthForm(true);
-        return false;
+        return;
       }
       const payload = await response.json();
+      if (sensorRequest !== controller) return;
       if (!response.ok || !payload.data?.environment?.status) {
         throw new Error("sensor_read_failed");
       }
@@ -978,6 +995,7 @@
         : t("environment.light_channel_number", { number: light.deciding_channel });
       $("#presence-state").textContent = labelSensorStatus(payload.data.presence);
     } catch (error) {
+      if (sensorRequest !== controller) return;
       // A failed HTTP request says nothing about the sensor hardware.
       // Clear only the live panel and keep any unsaved settings intact.
       $("#environment-reading-status").textContent = t("environment.status.unavailable");
@@ -988,7 +1006,7 @@
       }
     } finally {
       clearTimeout(timeout);
-      sensorRequestPending = false;
+      if (sensorRequest === controller) sensorRequest = null;
     }
   }
 
@@ -2254,6 +2272,7 @@
   });
 
   function showView(view, refresh = true) {
+    if (view !== "environment") stopEnvironmentPoll();
     currentView = view;
     dashboardView.hidden = view !== "dashboard";
     wifiView.hidden = view !== "wifi";
@@ -2348,6 +2367,7 @@
   }
 
   function showAuthForm(passwordConfigured) {
+    stopEnvironmentPoll();
     imageLibraryRevision += 1;
     imageLibraryImages = [];
     imageLibraryList.replaceChildren();
