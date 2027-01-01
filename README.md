@@ -68,8 +68,8 @@ WebUI 全部資產（HTML／CSS／JS）都 gzip 後編進 app 韌體，不從任
 | --- | --- |
 | MVP | **功能範圍已完成**並在實機使用中。**電源方案尚未設計**——目前直接接線供電，電池／低功耗運行未評估。 |
 | 已完成 | Phase 1–8 的程式、host tests 與韌體 build 全部完成。 |
-| 已實機驗證 | Phase 2–8 的**主要**路徑都有實機證據：面板刷新與 sleep 電流、AP／STA 配網與存取邊界、browser 出圖管線、五種斷電路徑、先前多日版的 Open-Meteo 連線、舊版天氣四種失敗分類、OTA 端到端與 rollback fault injection，以及 Phase 7 的 DHT22、雙光敏通道與在場判定。這不代表每個 Phase 都沒有剩餘項目——見下一列。 |
-| 待驗證 | 天氣設定升級與儲存、停用、斷線快取及單列版橫直向顯示；`SensorSettings` v1→v2 的實機遷移與啟用但未接線通道的浮接讀值；presence 返回重畫、DHCP 續約後的位址重畫與 welcome 刷新失敗重試；AP grace 的 presence 例外；NVS 滿導致 `pf_config` 開啟失敗。 |
+| 已實機驗證 | Phase 2–8 的**主要**路徑都有實機證據：面板刷新與 sleep 電流、AP／STA 配網與存取邊界、browser 出圖管線、五種斷電路徑、單列狀態列的 Open-Meteo 目前天氣、舊版天氣四種失敗分類、OTA 端到端與 rollback fault injection，以及 Phase 7 的 DHT22、雙光敏通道與在場判定。這不代表每個 Phase 都沒有剩餘項目——見下一列。 |
+| 待驗證 | 天氣設定升級與儲存、停用、斷線快取及單列版在兩種方向的個別驗證；`SensorSettings` v1→v2 的實機遷移與啟用但未接線通道的浮接讀值；presence 返回重畫、DHCP 續約後的位址重畫與 welcome 刷新失敗重試；AP grace 的 presence 例外；NVS 滿導致 `pf_config` 開啟失敗。 |
 | 待決定 | production security profile（Secure Boot／Flash Encryption）與 MVP 以外的 P1 功能尚未納入開發。 |
 
 2026-08-23 修掉兩個互相關聯的缺陷：刷新完成但面板 sleep 失敗時，結果讀起來
