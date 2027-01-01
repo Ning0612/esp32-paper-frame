@@ -15,6 +15,7 @@ public:
 
     SensorStatus probe() override;
     bool read(EnvironmentReading& output) override;
+    EnvironmentFailure read_with_diagnostics(EnvironmentReading& output);
 
 private:
     gpio_num_t pin_;

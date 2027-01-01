@@ -77,22 +77,6 @@ public:
     }
 };
 
-// Pure translation from "did the underlying driver call succeed, and is
-// the value plausible" to the Guild.md 4.8 status model. Kept separate
-// from any concrete driver (e.g. pf_sensors::Dht22EnvironmentSensor) so the
-// mapping itself stays host-testable even though the actual GPIO read
-// is not.
-constexpr SensorStatus classify_environment_read(
-    const bool read_succeeded,
-    const EnvironmentReading& reading)
-{
-    if (!read_succeeded) {
-        return SensorStatus::not_detected;
-    }
-    return environment_reading_in_range(reading) ? SensorStatus::online
-                                                   : SensorStatus::error;
-}
-
 enum class EnvironmentFailure : std::uint8_t {
     none,
     not_detected,
@@ -115,6 +99,29 @@ constexpr const char* to_string(const EnvironmentFailure failure)
     return "none";
 }
 
+// A timeout indicates no usable response. Other driver failures (including
+// checksum errors) and implausible measurements are distinct diagnostics.
+constexpr EnvironmentFailure classify_environment_read(
+    const bool read_succeeded,
+    const bool timed_out,
+    const EnvironmentReading& reading)
+{
+    if (!read_succeeded) {
+        return timed_out ? EnvironmentFailure::not_detected
+                         : EnvironmentFailure::read_error;
+    }
+    return environment_reading_in_range(reading)
+               ? EnvironmentFailure::none
+               : EnvironmentFailure::out_of_range;
+}
+
+constexpr SensorStatus environment_failure_status(const EnvironmentFailure failure)
+{
+    return failure == EnvironmentFailure::not_detected
+               ? SensorStatus::not_detected
+               : SensorStatus::error;
+}
+
 // Cache/backoff shape deliberately mirrors pf_weather::Cache (see
 // components/pf_weather/include/pf_weather/weather.hpp); the same design
 // already shipped and was codex-cowork reviewed in Phase 6, so Phase 7
@@ -122,6 +129,7 @@ constexpr const char* to_string(const EnvironmentFailure failure)
 struct EnvironmentCache {
     EnvironmentReading reading{};
     bool has_reading = false;
+    std::uint64_t last_success_ms = 0U;
     std::uint64_t last_success_epoch_s = 0U;
     std::uint64_t next_attempt_ms = 0U;
     std::uint32_t consecutive_failures = 0U;
@@ -159,6 +167,7 @@ inline void record_environment_success(
 {
     cache.reading = reading;
     cache.has_reading = true;
+    cache.last_success_ms = now_ms;
     cache.last_success_epoch_s = success_epoch_s;
     cache.next_attempt_ms = now_ms > std::numeric_limits<std::uint64_t>::max() - interval_ms
                                  ? std::numeric_limits<std::uint64_t>::max()
@@ -172,10 +181,11 @@ inline void record_environment_failure(
     const EnvironmentFailure failure,
     const std::uint64_t now_ms)
 {
-    cache.consecutive_failures =
-        cache.consecutive_failures >= 31U ? 31U : cache.consecutive_failures + 1U;
+    if (cache.consecutive_failures < std::numeric_limits<std::uint32_t>::max()) {
+        ++cache.consecutive_failures;
+    }
     const std::uint32_t shift =
-        std::min<std::uint32_t>(cache.consecutive_failures - 1U, 6U);
+        std::min<std::uint32_t>(cache.consecutive_failures - 1U, 8U);
     const std::uint64_t delay = std::min<std::uint64_t>(
         kEnvironmentMaximumRetryMs, kEnvironmentInitialRetryMs << shift);
     cache.next_attempt_ms =
@@ -192,16 +202,30 @@ inline bool environment_retry_due(
     return now_ms >= cache.next_attempt_ms;
 }
 
+// A healthy sensor must be read again on re-enable. Keep an outstanding
+// failure backoff and the historical reading (always stale on failure).
+inline void pause_environment(EnvironmentCache& cache)
+{
+    if (cache.consecutive_failures == 0U) {
+        cache.next_attempt_ms = 0U;
+    }
+}
+
+// Use uptime for elapsed time. SNTP may step the wall clock by decades
+// between a valid boot-time read and the first regular sample.
 inline bool environment_stale(
     const EnvironmentCache& cache,
-    const std::uint64_t now_epoch_s,
+    const std::uint64_t now_ms,
     const std::uint64_t max_age_seconds = kEnvironmentDefaultCacheMaxAgeSeconds)
 {
-    if (!cache.has_reading || cache.last_success_epoch_s == 0U ||
-        max_age_seconds == 0U || now_epoch_s < cache.last_success_epoch_s) {
+    if (!cache.has_reading || max_age_seconds == 0U ||
+        now_ms < cache.last_success_ms) {
         return true;
     }
-    return (now_epoch_s - cache.last_success_epoch_s) > max_age_seconds;
+    const auto age_ms = now_ms - cache.last_success_ms;
+    // Avoid overflowing a caller-supplied limit when converting to ms.
+    return max_age_seconds <= std::numeric_limits<std::uint64_t>::max() / 1000U &&
+           age_ms > max_age_seconds * 1000U;
 }
 
 // Whether the cached reading may be presented as the sensor's current
@@ -221,23 +245,29 @@ inline bool environment_stale(
 // each other.
 inline bool environment_reading_current(
     const EnvironmentCache& cache,
-    const std::uint64_t now_epoch_s,
+    const std::uint64_t now_ms,
     const std::uint64_t max_age_seconds = kEnvironmentDefaultCacheMaxAgeSeconds)
 {
     return cache.has_reading && cache.consecutive_failures == 0U &&
-           !environment_stale(cache, now_epoch_s, max_age_seconds);
+           !environment_stale(cache, now_ms, max_age_seconds);
 }
 
-// The status to report on a tick where no read was attempted.
+// Publish the same status on a read tick and while waiting to retry.
 inline SensorStatus environment_cached_status(
     const EnvironmentCache& cache,
-    const std::uint64_t now_epoch_s,
+    const std::uint64_t now_ms,
     const std::uint64_t max_age_seconds = kEnvironmentDefaultCacheMaxAgeSeconds)
 {
-    if (!cache.has_reading) {
-        return SensorStatus::probing;
+    // During a short outage show the marked fallback (ADR-0005). After
+    // the cache window expose only the fault, never an indefinite reading.
+    if (!cache.has_reading ||
+        (cache.consecutive_failures != 0U &&
+         environment_stale(cache, now_ms, max_age_seconds))) {
+        return cache.last_failure == EnvironmentFailure::none
+                   ? SensorStatus::probing
+                   : environment_failure_status(cache.last_failure);
     }
-    return environment_reading_current(cache, now_epoch_s, max_age_seconds)
+    return environment_reading_current(cache, now_ms, max_age_seconds)
                ? SensorStatus::online
                : SensorStatus::stale;
 }

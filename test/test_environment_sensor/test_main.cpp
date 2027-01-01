@@ -55,8 +55,8 @@ void test_cache_preserves_last_success_and_backs_off_failures()
     TEST_ASSERT_FALSE(pf_sensors::environment_retry_due(cache, 5000U));
     TEST_ASSERT_TRUE(
         pf_sensors::environment_retry_due(cache, cache.next_attempt_ms));
-    TEST_ASSERT_FALSE(pf_sensors::environment_stale(cache, 1200U, 300U));
-    TEST_ASSERT_TRUE(pf_sensors::environment_stale(cache, 1301U, 300U));
+    TEST_ASSERT_FALSE(pf_sensors::environment_stale(cache, 205000U, 300U));
+    TEST_ASSERT_TRUE(pf_sensors::environment_stale(cache, 306000U, 300U));
 
     pf_sensors::record_environment_failure(
         cache, EnvironmentFailure::read_error, 10000U);
@@ -76,20 +76,73 @@ void test_cache_preserves_last_success_and_backs_off_failures()
         cache.next_attempt_ms);
 }
 
+void test_retry_reaches_the_thirty_minute_limit()
+{
+    EnvironmentCache cache{};
+    for (const auto seconds : {10U, 20U, 40U, 80U, 160U, 320U, 640U,
+                               1280U, 1800U, 1800U}) {
+        const auto now = cache.next_attempt_ms;
+        pf_sensors::record_environment_failure(
+            cache, EnvironmentFailure::not_detected, now);
+        TEST_ASSERT_EQUAL_UINT64(seconds * 1000U, cache.next_attempt_ms - now);
+    }
+}
+
+void test_first_failure_remains_visible_between_retries()
+{
+    EnvironmentCache cache{};
+    pf_sensors::record_environment_failure(
+        cache, EnvironmentFailure::not_detected, 0U);
+    TEST_ASSERT_TRUE(pf_sensors::environment_cached_status(cache, 2U) ==
+                     SensorStatus::not_detected);
+    for (const auto reason : {EnvironmentFailure::read_error,
+                              EnvironmentFailure::out_of_range}) {
+        pf_sensors::record_environment_failure(cache, reason, cache.next_attempt_ms);
+        TEST_ASSERT_TRUE(pf_sensors::environment_cached_status(cache, 12U) ==
+                         SensorStatus::error);
+    }
+}
+
 void test_classify_environment_read_maps_driver_outcomes()
 {
-    TEST_ASSERT_EQUAL_INT(
-        static_cast<int>(SensorStatus::not_detected),
-        static_cast<int>(pf_sensors::classify_environment_read(
-            false, {})));
-    TEST_ASSERT_EQUAL_INT(
-        static_cast<int>(SensorStatus::online),
-        static_cast<int>(pf_sensors::classify_environment_read(
-            true, {24.4F, 62.5F})));
-    TEST_ASSERT_EQUAL_INT(
-        static_cast<int>(SensorStatus::error),
-        static_cast<int>(pf_sensors::classify_environment_read(
-            true, {200.0F, 62.5F})));
+    using pf_sensors::classify_environment_read;
+    TEST_ASSERT_TRUE(classify_environment_read(false, true, {}) ==
+                     EnvironmentFailure::not_detected);
+    TEST_ASSERT_TRUE(classify_environment_read(false, false, {}) ==
+                     EnvironmentFailure::read_error);
+    TEST_ASSERT_TRUE(classify_environment_read(true, false, {24.4F, 62.5F}) ==
+                     EnvironmentFailure::none);
+    TEST_ASSERT_TRUE(classify_environment_read(true, false, {80.1F, 62.5F}) ==
+                     EnvironmentFailure::out_of_range);
+}
+
+void test_boot_sample_stays_current_until_a_failed_read_or_expiry()
+{
+    EnvironmentCache cache{};
+    pf_sensors::record_environment_success(cache, {22.5F, 57.9F}, 0U, 0U);
+    TEST_ASSERT_TRUE(pf_sensors::environment_cached_status(cache, 2000U) ==
+                     SensorStatus::online);
+    TEST_ASSERT_FALSE(pf_sensors::environment_stale(cache, 3600000U));
+    TEST_ASSERT_TRUE(pf_sensors::environment_stale(cache, 3600001U));
+    pf_sensors::record_environment_failure(cache, EnvironmentFailure::read_error, 120000U);
+    TEST_ASSERT_TRUE(pf_sensors::environment_cached_status(cache, 3600000U) ==
+                     SensorStatus::stale);
+    TEST_ASSERT_TRUE(pf_sensors::environment_cached_status(cache, 3600001U) ==
+                     SensorStatus::error);
+}
+
+void test_reenable_requires_fresh_read_without_bypassing_failure_backoff()
+{
+    EnvironmentCache cache{};
+    pf_sensors::record_environment_success(cache, {22.5F, 57.9F}, 1000U, 0U);
+    pf_sensors::pause_environment(cache);
+    TEST_ASSERT_TRUE(pf_sensors::environment_retry_due(cache, 4000U));
+    pf_sensors::record_environment_failure(cache, EnvironmentFailure::read_error, 4000U);
+    pf_sensors::pause_environment(cache);
+    TEST_ASSERT_FALSE(pf_sensors::environment_retry_due(cache, 8000U));
+    TEST_ASSERT_TRUE(pf_sensors::environment_cached_status(cache, 8000U) ==
+                     SensorStatus::stale);
+    TEST_ASSERT_TRUE(pf_sensors::environment_retry_due(cache, 14000U));
 }
 
 void test_unavailable_cache_is_always_stale()
@@ -100,13 +153,13 @@ void test_unavailable_cache_is_always_stale()
 
 // A cache holding a reading taken moments ago, from a sensor that is
 // answering normally.
-EnvironmentCache fresh_cache(const std::uint64_t now_epoch_s)
+EnvironmentCache fresh_cache(const std::uint64_t now_ms)
 {
     EnvironmentCache cache{};
     cache.reading.temperature_c = 26.8F;
     cache.reading.humidity_percent = 64.2F;
     cache.has_reading = true;
-    cache.last_success_epoch_s = now_epoch_s;
+    cache.last_success_ms = now_ms;
     cache.consecutive_failures = 0U;
     return cache;
 }
@@ -150,7 +203,7 @@ void test_a_successful_read_restores_current()
     pf_sensors::EnvironmentReading reading{};
     reading.temperature_c = 27.0F;
     reading.humidity_percent = 60.0F;
-    pf_sensors::record_environment_success(cache, reading, now + 10U, 2000U);
+    pf_sensors::record_environment_success(cache, reading, 1700000010U, now + 10U);
 
     TEST_ASSERT_TRUE(
         pf_sensors::environment_reading_current(cache, now + 10U));
@@ -167,7 +220,7 @@ void test_age_alone_still_makes_a_reading_not_current()
     const std::uint64_t now = 1700000000U;
     const EnvironmentCache cache = fresh_cache(now);
     const std::uint64_t expired =
-        now + pf_sensors::kEnvironmentDefaultCacheMaxAgeSeconds + 1U;
+        now + pf_sensors::kEnvironmentDefaultCacheMaxAgeSeconds * 1000U + 1000U;
 
     TEST_ASSERT_EQUAL_UINT32(0U, cache.consecutive_failures);
     TEST_ASSERT_FALSE(
@@ -289,7 +342,11 @@ int main(int, char**)
     RUN_TEST(test_null_environment_sensor_reports_not_detected);
     RUN_TEST(test_range_validation_matches_dht22_datasheet);
     RUN_TEST(test_cache_preserves_last_success_and_backs_off_failures);
+    RUN_TEST(test_retry_reaches_the_thirty_minute_limit);
+    RUN_TEST(test_first_failure_remains_visible_between_retries);
     RUN_TEST(test_classify_environment_read_maps_driver_outcomes);
+    RUN_TEST(test_boot_sample_stays_current_until_a_failed_read_or_expiry);
+    RUN_TEST(test_reenable_requires_fresh_read_without_bypassing_failure_backoff);
     RUN_TEST(test_unavailable_cache_is_always_stale);
     RUN_TEST(test_a_failed_read_stops_the_cache_counting_as_current);
     RUN_TEST(test_a_successful_read_restores_current);
