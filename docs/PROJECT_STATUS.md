@@ -1,6 +1,6 @@
 # PaperFrame 專案狀態
 
-- 最後整理：2027-01-01（目前發布版本：`v0.11.3`）
+- 最後整理：2027-01-01（本版韌體 `v0.12.0`）
 - 本文件是目前進度的唯一摘要入口；詳細實機證據仍保留在
   [硬體驗證紀錄](hardware/VALIDATION.md)。
 - `已完成` 代表程式／host/build 已完成；只有明確標成 `已驗證` 才代表有實機
@@ -35,7 +35,7 @@ security profile 與 MVP 以外功能的產品決策。
 | Phase 4 PFR1 | format、validator、browser pipeline、quantizer、packer 與 host tests 已完成 | [PFR1](formats/PFR1.md) |
 | Phase 5 storage／catalog／carousel | partition、transaction、catalog、image API 與 runtime 接線已完成 | [Storage](STORAGE.md) |
 | Phase 6 weather | 使用 Open-Meteo 目前天氣，恢復原有單列狀態列。2027-01-01 使用者確認單列版在實機上顯示正常 | [Weather](WEATHER.md) |
-| Phase 7 sensors／presence | optional sensor contract、driver、filter、debounce 與 WebUI schema 已完成；2026-08-23 擴充為兩個獨立光敏通道（兩顆都暗才判定為暗）並完成接線與主要實機驗證 | [ADR-0018](adr/0018-dual-photoresistor-channels.md)、[歷史 Implementation Plan](archive/IMPLEMENTATION_PLAN.md) |
+| Phase 7 sensors／presence | DHT22 已修正校時前後的讀值新鮮度判斷、失敗重試與 UTC 日統計，感測器 API 可查成功時間及失敗原因。2027-01-01 開發版實機取得兩筆相隔 120 秒的正常讀值。雙光敏通道仍須兩顆都暗才判定為暗 | [WebUI](WEBUI.md)、[ADR-0018](adr/0018-dual-photoresistor-channels.md)、[硬體驗證紀錄](hardware/VALIDATION.md) |
 | Phase 8 diagnostics／OTA | diagnostics、System UI、OTA worker 與 release checklist 已完成程式；實機 release gate 未關閉 | [OTA ADR](adr/0008-ota-github-releases-and-rollback.md) |
 | 認證 | PBKDF2 10,000 iterations、同步登入、session／CSRF contract 已決定 | [ADR-0007](adr/0007-auth-pbkdf2-iterations-and-sync-login.md) |
 | OTA／partition | GitHub Releases、A/B rollback、`imagefs` preservation 已決定 | [ADR-0004](adr/0004-freeze-image-preserving-partitions.md)、[ADR-0008](adr/0008-ota-github-releases-and-rollback.md) |
@@ -47,7 +47,8 @@ security profile 與 MVP 以外功能的產品決策。
 | 領域 | 尚未閉環的實機證據 |
 | --- | --- |
 | Phase 6 weather | 舊設定各欄位保留、v3 儲存、停用與斷線快取。單列版仍需分別驗證橫向、直向和跨日時區切換。歷史四種錯誤分類僅適用於舊版服務 |
-| Phase 7 sensors | 剩 `SensorSettings` v1→v2 遷移的實機路徑，以及**啟用但實體未接線**的通道會讀到什麼（浮接 ADC）；兩顆都接線、以及只接一顆並正確停用另一顆的行為，均已於 2026-08-23 實機閉環 |
+| Phase 7 sensors | 新版 DHT22 逾時、校驗失敗和超界診斷，`SensorSettings` v1→v2 遷移，以及啟用但未接線的浮接 ADC 讀值 |
+| Phase 8 OTA | 裝置透過 GitHub 最新正式版更新。待 `v0.12.0` 發布後實機驗證下載、安裝、重啟、版本與 WebUI，並核對啟動確認紀錄 |
 | Welcome／重繪生命週期 | presence 返回時的 welcome 重畫、DHCP 續約後的位址重畫、welcome 刷新失敗後的 30 秒短重試（見 [ADR-0015](adr/0015-first-image-waits-for-ntp-and-weather.md)） |
 | AP grace policy | presence 例外（需感測器） |
 | 設定降級邊界 | NVS 滿導致 `pf_config` 開啟失敗（低風險） |
