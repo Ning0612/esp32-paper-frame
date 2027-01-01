@@ -125,16 +125,6 @@ void WeatherWorker::settings_changed(bool enabled)
     request_immediate_refresh();
 }
 
-void WeatherWorker::timezone_changed(pf_runtime::RuntimeCoordinator& runtime, int minutes)
-{
-    gate_.change([&] {
-        // Clear before changing the date basis, even for a failed next fetch.
-        clear_cache(cache_.last_failure != Failure::disabled);
-        runtime.update_timezone_offset(minutes);
-    });
-    request_immediate_refresh();
-}
-
 void WeatherWorker::task_entry(void* const context)
 {
     static_cast<WeatherWorker*>(context)->task_main();
@@ -246,18 +236,9 @@ void WeatherWorker::fetch_once(std::uint32_t revision)
         return;
     }
 
-    int offset_minutes = 0;
-    {
-        pf_runtime::RuntimeSnapshot snapshot{};
-        if (!runtime_->read_snapshot(snapshot)) {
-            fail(Failure::network);
-            return;
-        }
-        offset_minutes = snapshot.timezone_offset_minutes;
-    }
-    if (!forecast_url(url_buffer_, sizeof(url_buffer_),
-                      settings.latitude_e6, settings.longitude_e6,
-                      std::strcmp(settings.units, "imperial") == 0, offset_minutes)) {
+    if (!current_weather_url(url_buffer_, sizeof(url_buffer_),
+                             settings.latitude_e6, settings.longitude_e6,
+                             std::strcmp(settings.units, "imperial") == 0)) {
         ESP_LOGW(kTag, "weather_url_build_failed_or_truncated");
         fail(pf_weather::Failure::network);
         return;
@@ -345,7 +326,7 @@ void WeatherWorker::fetch_once(std::uint32_t revision)
     }
 
     response_buffer_[response_length] = '\0';
-    const auto parsed = parse_weather_bundle(response_buffer_, response_length);
+    const auto parsed = parse_current_weather(response_buffer_, response_length);
     if (!parsed.ok()) {
         ESP_LOGW(
             kTag,

@@ -8,7 +8,6 @@ namespace pf_weather {
 
 inline constexpr std::size_t kDescriptionCapacity = 64U;
 inline constexpr std::size_t kIconCapacity = 8U;
-inline constexpr std::size_t kForecastDays = 5U;
 inline constexpr std::size_t kUnitsCapacity = 9U;
 inline constexpr std::uint64_t kDefaultCacheMaxAgeSeconds = 3600U;
 // record_success()'s interval_ms for "schedule no automatic follow-up":
@@ -39,15 +38,9 @@ struct Condition {
 
 Condition condition(int code);
 
-bool forecast_url(char* output, std::size_t capacity, std::int32_t latitude_e6,
-                  std::int32_t longitude_e6, bool fahrenheit, int offset_minutes);
-
-struct ForecastDay {
-    std::uint32_t date = 0;  // YYYYMMDD in the requested time zone
-    float temperature = 0;
-    std::uint16_t code = 0;
-    std::uint8_t rain_percent = 0;
-};
+bool current_weather_url(char* output, std::size_t capacity,
+                         std::int32_t latitude_e6, std::int32_t longitude_e6,
+                         bool fahrenheit);
 
 struct Observation {
     float temperature = 0.0F;
@@ -55,12 +48,7 @@ struct Observation {
     std::int32_t weather_id = 0;
     char description[kDescriptionCapacity]{};
     char icon[kIconCapacity]{};
-    ForecastDay days[kForecastDays]{};
 };
-
-// Input dates are valid YYYYMMDD. Return 0..3 for tomorrow through day four,
-// or 4 for dates outside the displayed window.
-std::size_t forecast_slot(std::uint32_t today, std::uint32_t date);
 
 // State is protected only while scheduling or publishing. A second lock
 // serializes settings persistence with the GET write, never response reads.
@@ -128,7 +116,7 @@ struct ParseResult {
     }
 };
 
-ParseResult parse_weather_bundle(
+ParseResult parse_current_weather(
     const char* json,
     std::size_t length);
 

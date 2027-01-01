@@ -159,9 +159,9 @@
       "wifi.status.save_failed": "保存失敗，請保持 AP 連線後再試一次。",
 
       "weather.heading": "天氣與時間",
-      "weather.intro": "啟用後，相框會將所選座標送至 Open-Meteo 取得目前天氣與預報，無需金鑰。",
+      "weather.intro": "啟用後，相框會將所選座標送至 Open-Meteo 取得目前天氣，無需金鑰。",
       "weather.config_state.unset": "尚未設定",
-      "weather.enabled": "啟用天氣與預報",
+      "weather.enabled": "啟用天氣",
       "weather.source": "資料來源",
       "weather.ntp_hint": "時間同步服務啟動後，變更 NTP 伺服器需重新開機才會生效。",
       "weather.latitude": "緯度",
@@ -533,9 +533,9 @@
       "wifi.status.save_failed": "Save failed; stay connected to the AP and try again.",
 
       "weather.heading": "Weather & Time",
-      "weather.intro": "When enabled, PaperFrame sends the selected coordinates to Open-Meteo for current weather and forecasts. No key is required.",
+      "weather.intro": "When enabled, PaperFrame sends the selected coordinates to Open-Meteo for current weather. No key is required.",
       "weather.config_state.unset": "Not configured",
-      "weather.enabled": "Enable weather and forecasts",
+      "weather.enabled": "Enable weather",
       "weather.source": "Data source",
       "weather.ntp_hint": "Once time sync has started, restart the device to use a new NTP server.",
       "weather.latitude": "Latitude",

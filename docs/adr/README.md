@@ -70,3 +70,4 @@ NNNN-short-imperative-title.md
 - [ADR-0019：把「畫面已上到面板」與「面板已進入 deep sleep」分開回報](0019-separate-frame-displayed-from-panel-slept.md)（取代 ADR-0003 Verification 的「成功 result 只能在 driver 回報 deep sleep 後發布」；driver 行為本身不變）
 - [ADR-0020：光敏電阻 ADC 飽和只是診斷資訊，不再排除離席判定](0020-light-clip-is-diagnostic-not-presence-gate.md)（取代 ADR-0006／ADR-0018 的「saturated 不得觸發離席」條款，`saturated` 列舉值拆分為 `low_clipped`／`high_clipped`）
 - [ADR-0021：採用 Open-Meteo 合併請求與四天預報](0021-use-open-meteo-weather.md)（部分取代 ADR-0005、0014、0015）
+- [ADR-0022：僅取用目前天氣並恢復單列狀態列](0022-show-current-weather-only.md)（部分取代 ADR-0021）

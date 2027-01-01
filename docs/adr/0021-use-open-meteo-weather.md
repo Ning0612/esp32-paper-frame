@@ -1,6 +1,6 @@
 # ADR-0021：採用 Open-Meteo 合併請求與四天預報
 
-- Status: accepted
+- Status: partially superseded by [ADR-0022](0022-show-current-weather-only.md)（請求欄位、預報快取與面板配置）
 - Date: 2027-01-01
 - Supersedes: [ADR-0005](0005-weather-worker-and-status-bar.md) 的來源、快取欄位與狀態列配置、[ADR-0014](0014-weather-panel-refresh-cadence-and-map-picker.md) 的金鑰與設定版本、[ADR-0015](0015-first-image-waits-for-ntp-and-weather.md) 的空金鑰處理
 

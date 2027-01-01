@@ -14,26 +14,19 @@ namespace {
 
 const char kResponse[] = R"json({
     "current_units":{"temperature_2m":"°C","weather_code":"wmo code"},
-    "current":{"temperature_2m":27.4,"weather_code":61,"relative_humidity_2m":80},
-    "daily":{"time":["2026-12-30","2026-12-31","2027-01-01","2027-01-02","2027-01-03"],
-             "weather_code":[0,48,55,86,99],
-             "temperature_2m_mean":[12.8,-2.6,14.4,17.0,16.3],
-             "precipitation_probability_max":[100,59,3,35,null]}
+    "current":{"temperature_2m":27.4,"weather_code":61,"relative_humidity_2m":80}
 })json";
 
-void test_open_meteo_bundle_and_future_days()
+void test_open_meteo_current_conditions()
 {
-    const auto result = pf_weather::parse_weather_bundle(kResponse, sizeof(kResponse) - 1U);
+    const auto result = pf_weather::parse_current_weather(kResponse, sizeof(kResponse) - 1U);
     TEST_ASSERT_TRUE(result.ok());
     const auto& observation = result.observation;
     TEST_ASSERT_EQUAL_FLOAT(27.4F, observation.temperature);
     TEST_ASSERT_EQUAL_INT16(80, observation.humidity_percent);
     TEST_ASSERT_EQUAL_STRING("Rain", observation.description);
     TEST_ASSERT_EQUAL_STRING("10d", observation.icon);
-    TEST_ASSERT_EQUAL_UINT32(20270101, observation.days[2].date);
-    TEST_ASSERT_EQUAL_FLOAT(-2.6F, observation.days[1].temperature);
-    TEST_ASSERT_EQUAL_UINT8(59, observation.days[1].rain_percent);
-    TEST_ASSERT_EQUAL_UINT8(0, observation.days[4].rain_percent);
+    TEST_ASSERT_EQUAL_INT(61, observation.weather_id);
 }
 
 void test_disable_fences_send_and_drops_in_flight_result()
@@ -83,15 +76,14 @@ void test_save_wait_is_bounded_while_sending()
     TEST_ASSERT_TRUE(retry.owns_lock());
 }
 
-void test_forecasts_keep_their_calendar_slots()
+void test_current_weather_without_humidity()
 {
-    TEST_ASSERT_EQUAL_UINT(0, pf_weather::forecast_slot(20261231, 20270101));
-    TEST_ASSERT_EQUAL_UINT(1, pf_weather::forecast_slot(20261231, 20270102));
-    TEST_ASSERT_EQUAL_UINT(3, pf_weather::forecast_slot(20240227, 20240302));
-    TEST_ASSERT_EQUAL_UINT(0, pf_weather::forecast_slot(20230228, 20230301));
-    TEST_ASSERT_EQUAL_UINT(4, pf_weather::forecast_slot(20261231, 20261231));
-    TEST_ASSERT_EQUAL_UINT(4, pf_weather::forecast_slot(20270101, 20261231));
-    TEST_ASSERT_EQUAL_UINT(4, pf_weather::forecast_slot(20261231, 20270105));
+    const std::string input = R"({"current":{"temperature_2m":-1.5,"weather_code":0}})";
+    const auto parsed = pf_weather::parse_current_weather(input.data(), input.size());
+    TEST_ASSERT_TRUE(parsed.ok());
+    TEST_ASSERT_EQUAL_FLOAT(-1.5F, parsed.observation.temperature);
+    TEST_ASSERT_EQUAL_INT(-1, parsed.observation.humidity_percent);
+    TEST_ASSERT_EQUAL_STRING("01d", parsed.observation.icon);
 }
 
 void test_wmo_groups_and_unknown_code()
@@ -106,51 +98,48 @@ void test_wmo_groups_and_unknown_code()
     TEST_ASSERT_EQUAL_STRING("11d", pf_weather::condition(96).icon);
 }
 
-void test_keyless_url_units_and_offset()
+void test_keyless_current_url_and_units()
 {
     char url[320]{};
-    TEST_ASSERT_TRUE(pf_weather::forecast_url(url, sizeof(url), 25033000, -121565000, false, 480));
+    TEST_ASSERT_TRUE(pf_weather::current_weather_url(url, sizeof(url), 25033000, -121565000, false));
     TEST_ASSERT_NOT_NULL(std::strstr(url, "https://api.open-meteo.com/v1/forecast?latitude=25.033000&longitude=-121.565000"));
-    TEST_ASSERT_NOT_NULL(std::strstr(url, "current=temperature_2m,weather_code"));
-    TEST_ASSERT_NOT_NULL(std::strstr(url, "daily=weather_code,temperature_2m_mean,precipitation_probability_max&forecast_days=5"));
-    TEST_ASSERT_NOT_NULL(std::strstr(url, "timezone=Etc/GMT-8"));
+    TEST_ASSERT_NOT_NULL(std::strstr(url, "current=temperature_2m,weather_code,relative_humidity_2m"));
+    TEST_ASSERT_NULL(std::strstr(url, "daily="));
+    TEST_ASSERT_NULL(std::strstr(url, "forecast_days="));
+    TEST_ASSERT_NOT_NULL(std::strstr(url, "temperature_unit=celsius"));
     TEST_ASSERT_NULL(std::strstr(url, "appid"));
-    TEST_ASSERT_TRUE(pf_weather::forecast_url(url, sizeof(url), 0, 0, true, -300));
-    TEST_ASSERT_NOT_NULL(std::strstr(url, "timezone=Etc/GMT%2B5"));
+    TEST_ASSERT_TRUE(pf_weather::current_weather_url(url, sizeof(url), 0, 0, true));
     TEST_ASSERT_NOT_NULL(std::strstr(url, "temperature_unit=fahrenheit"));
-    TEST_ASSERT_TRUE(pf_weather::forecast_url(url, sizeof(url), 0, 0, false, 345));
-    TEST_ASSERT_NOT_NULL(std::strstr(url, "timezone=auto"));
-    TEST_ASSERT_FALSE(pf_weather::forecast_url(url, 16, 0, 0, false, 0));
+    TEST_ASSERT_FALSE(pf_weather::current_weather_url(url, 16, 0, 0, false));
 }
 
-void test_malformed_or_partial_bundle_is_not_published()
+void test_invalid_current_conditions_are_not_published()
 {
     const auto rejects = [](const char* find, const char* replacement) {
         std::string body(kResponse);
         body.replace(body.find(find), std::strlen(find), replacement);
-        TEST_ASSERT_FALSE(pf_weather::parse_weather_bundle(body.data(), body.size()).ok());
+        TEST_ASSERT_FALSE(pf_weather::parse_current_weather(body.data(), body.size()).ok());
     };
     rejects("27.4", "27.4junk");
     rejects("27.4", "1e400");
     rejects("27.4", "null");
     rejects("\"temperature_2m\":27.4", "\"nested\":{\"temperature_2m\":27.4}");
     rejects("61", "9223372036854775808");
-    rejects("48,55", "48");
-    rejects("12.8", "null");
-    rejects("2027-01-02", "2027-02-30");
-    rejects("100,59", "101,59");
-    rejects("35,null", "35");
-    rejects("35,null", "35,1,2");
-    rejects("]}", "]");
+    rejects("61", "-1");
+    rejects("61", "2.5");
+    rejects("80", "101");
+    rejects("80", "-1");
+    rejects("80", "80,\"weather_code\":0");
+    rejects("80}", "80");
     const std::string error = R"({"error":true,"reason":"invalid"})";
     TEST_ASSERT_EQUAL_INT(static_cast<int>(pf_weather::ParseError::api_rejected),
-        static_cast<int>(pf_weather::parse_weather_bundle(error.data(), error.size()).error));
+        static_cast<int>(pf_weather::parse_current_weather(error.data(), error.size()).error));
 }
 
 void test_cache_preserves_last_success_and_backs_off_failures()
 {
     const pf_weather::ParseResult parsed =
-        pf_weather::parse_weather_bundle(kResponse, sizeof(kResponse) - 1U);
+        pf_weather::parse_current_weather(kResponse, sizeof(kResponse) - 1U);
     TEST_ASSERT_TRUE(parsed.ok());
 
     // An explicit interval: the firmware itself passes UINT64_MAX (no
@@ -192,7 +181,7 @@ void test_cache_preserves_last_success_and_backs_off_failures()
 void test_record_success_honors_custom_interval()
 {
     const pf_weather::ParseResult parsed =
-        pf_weather::parse_weather_bundle(kResponse, sizeof(kResponse) - 1U);
+        pf_weather::parse_current_weather(kResponse, sizeof(kResponse) - 1U);
     TEST_ASSERT_TRUE(parsed.ok());
 
     pf_weather::Cache cache{};
@@ -209,7 +198,7 @@ void test_record_success_honors_custom_interval()
 void test_record_success_can_schedule_no_automatic_retry()
 {
     const pf_weather::ParseResult parsed =
-        pf_weather::parse_weather_bundle(kResponse, sizeof(kResponse) - 1U);
+        pf_weather::parse_current_weather(kResponse, sizeof(kResponse) - 1U);
     TEST_ASSERT_TRUE(parsed.ok());
 
     pf_weather::Cache cache{};
@@ -331,13 +320,13 @@ void test_classify_http_status_maps_known_and_unknown_codes()
 int main()
 {
     UNITY_BEGIN();
-    RUN_TEST(test_open_meteo_bundle_and_future_days);
+    RUN_TEST(test_open_meteo_current_conditions);
     RUN_TEST(test_disable_fences_send_and_drops_in_flight_result);
     RUN_TEST(test_save_wait_is_bounded_while_sending);
-    RUN_TEST(test_forecasts_keep_their_calendar_slots);
+    RUN_TEST(test_current_weather_without_humidity);
     RUN_TEST(test_wmo_groups_and_unknown_code);
-    RUN_TEST(test_keyless_url_units_and_offset);
-    RUN_TEST(test_malformed_or_partial_bundle_is_not_published);
+    RUN_TEST(test_keyless_current_url_and_units);
+    RUN_TEST(test_invalid_current_conditions_are_not_published);
     RUN_TEST(test_cache_preserves_last_success_and_backs_off_failures);
     RUN_TEST(test_record_success_honors_custom_interval);
     RUN_TEST(test_record_success_can_schedule_no_automatic_retry);

@@ -31,6 +31,8 @@ for (const id of ["weather-api-key", "weather-api-key-state", "weather-interval"
 }
 assert.ok(!html.includes("10⁶"), "stale e6-scaled lat/lon label still present");
 assert.ok(html.includes("Open-Meteo"));
+assert.doesNotMatch(html, /天氣與預報/);
+assert.doesNotMatch(fs.readFileSync("data/web/i18n.js", "utf8"), /天氣與預報|weather and forecasts/i);
 assert.ok(!js.includes("api_key"));
 assert.ok(js.includes("/api/v1/weather/config"));
 assert.ok(js.includes('"X-CSRF-Token": csrfToken'));

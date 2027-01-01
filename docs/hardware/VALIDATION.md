@@ -13,7 +13,7 @@
 
 | 領域 | 目前仍待驗證 | 主要歷史證據／對照段落 |
 | --- | --- | --- |
-| Phase 6 Open-Meteo | 待實機驗證 v2 設定升級與 v3 儲存、停用後停止取用、TLS 請求、斷線快取與橫直向四天預報。舊版四項錯誤分類的實機證據僅適用於 OpenWeatherMap | [ADR-0021](../adr/0021-use-open-meteo-weather.md) |
+| Phase 6 Open-Meteo | 先前多日版可沿用舊設定取得天氣。仍需驗證單列版在橫直向的顯示、v2 欄位保留、v3 儲存、停用和斷線快取。舊版四項錯誤分類的實機證據僅適用於 OpenWeatherMap | 2027-01-01 燒錄與面板驗證、[ADR-0021](../adr/0021-use-open-meteo-weather.md) |
 | Phase 7 sensors | 感測器**行為**已於 2026-08-23 全部閉環（DHT22 讀值與兩條拔除降級路徑、雙通道 ADC 校正、AND 合併語意、AWAY/PRESENT 轉換含正式 180／30 計時、白屏與返回重繪）。仍待驗證：`SensorSettings` v1→v2 的實機 NVS 遷移；**啟用但實體未接線**的通道會讀到什麼（浮接 ADC，需實際拔線才能量）。只接一顆並**正確停用**另一通道的行為已於 2026-08-23 閉環 | 2026-08-23 Phase 7 感測器實機驗證 |
 | Welcome／重繪生命週期 | presence 返回時的 welcome 重畫（需感測器實際觸發 AWAY→PRESENT 且圖庫為空）；DHCP 續約導致位址變更時的重畫；welcome 刷新失敗後的 30 秒短重試（需刻意讓面板刷新失敗）。開機取得位址後的重畫已於 2026-08-23 閉環 | [ADR-0015](../adr/0015-first-image-waits-for-ntp-and-weather.md)；2026-08-23 空圖庫 welcome 重畫 |
 | AP grace policy | presence 例外（需感測器；5 分鐘切換、SSID 可讀性與 AP/Wi-Fi 併發刷新均已於 2026-08-20 處理） | 2026-08-20 AP 併發刷新；2026-08-20 破壞性測試 |
@@ -3445,3 +3445,21 @@ channel `online` 就會忽略另一個非 `online` 的 channel，所以單一顆
 
 本次 WebUI 異動在實機上行為正確、與 host test 結果一致，未觀察到回歸；
 OTA 全流程最後一段（實際下載安裝）需等正式 tag 推送後才能補完整驗證。
+
+## 2027-01-01 — Open-Meteo 燒錄與面板驗證
+
+在 macOS 上透過板載 USB-to-UART 連接 ESP32-S3-N16R8，以 esptool 5.3.0
+核對晶片、8 個分割區和 OTA 啟動槽。以 460800 baud 讀取 OTA 資訊時出現
+封包錯誤，改用 115200 baud 後完成以下操作。
+
+- 備份現用 `ota_0` 全部 0x280000 位元組，舊映像 `v0.11.2-dirty` 校驗通過。
+  只在 `0x10000` 寫入 `ae58961` 建置的 1,311,344 位元組映像。寫入校驗與
+  獨立 Flash 比對均通過。讀回的分割表與 OTA 資訊和寫入前相同。
+- 重啟進入 `SPI_FAST_FLASH_BOOT`，`GET /api/v1/device` 回報 `v0.11.3`。
+  開機後約 18、48、69 秒查詢 `GET /api/v1/health`，Flash、PSRAM、
+  設定與 imagefs 均為 `ready`，Wi-Fi 為 `connected`，網際網路為 `reachable`。
+- 裝置提供的首頁、`ui.js` 與 `i18n.js` 解壓後逐位元組符合建置來源。
+  未登入查詢 `GET /api/v1/status` 得到 HTTP 401，未檢查登入後的天氣欄位。
+- 沿用既有設定，未重新儲存。使用者確認電子紙正常顯示目前天氣及未來四天
+  的圖示、日均溫和降雨機率。此結果涵蓋本次安裝方向，未記錄是橫向或直向，
+  也未逐筆比對預報數值。此證據限於多日版，後續依 [ADR-0022](../adr/0022-show-current-weather-only.md) 恢復原版單列。

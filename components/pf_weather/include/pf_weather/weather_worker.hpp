@@ -21,7 +21,7 @@ class NetworkService;
 
 namespace pf_weather {
 
-// Fetches Open-Meteo current weather and daily forecasts over HTTPS on its own task,
+// Fetches Open-Meteo current weather over HTTPS on its own task,
 // publishes the result into RuntimeCoordinator, and reports whether the
 // attempt reached a server at all (used to drive NetworkService's
 // otherwise-unfed internet reachability signal). See docs/WEATHER.md.
@@ -40,7 +40,6 @@ public:
     // Hold the reservation across persistence and settings_changed().
     std::unique_lock<std::mutex> reserve_settings_save();
     void settings_changed(bool enabled);
-    void timezone_changed(pf_runtime::RuntimeCoordinator& runtime, int minutes);
 
 private:
     static constexpr std::uint32_t kTaskStackWords = 6144U;
