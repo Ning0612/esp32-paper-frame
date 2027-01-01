@@ -171,46 +171,6 @@ bool integer(Reader& reader, int maximum, int& result)
     return true;
 }
 
-unsigned month_length(unsigned year, unsigned month)
-{
-    constexpr unsigned lengths[] = {31,28,31,30,31,30,31,31,30,31,30,31};
-    const bool leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
-    return lengths[month - 1] + (month == 2 && leap);
-}
-
-bool date(Reader& reader, std::uint32_t& result)
-{
-    Text text;
-    if (!reader.string(text) || text.size() != 10 || text[4] != '-' || text[7] != '-') {
-        return false;
-    }
-    unsigned value = 0;
-    for (std::size_t i = 0; i < text.size(); ++i) {
-        if (i == 4 || i == 7) continue;
-        if (text[i] < '0' || text[i] > '9') return false;
-        value = value * 10 + (text[i] - '0');
-    }
-    const unsigned year = value / 10000, month = value / 100 % 100, day = value % 100;
-    if (year == 0 || month == 0 || month > 12 || day == 0) return false;
-    if (day > month_length(year, month)) return false;
-    result = value;
-    return true;
-}
-
-template <typename Parse>
-bool daily_values(Text daily, Text key, Parse parse)
-{
-    Text array;
-    if (!Reader(daily).member(key, array)) return false;
-    Reader items(array);
-    if (!items.take('[')) return false;
-    for (std::size_t i = 0; i < kForecastDays; ++i) {
-        if (i != 0 && !items.take(',')) return false;
-        if (!parse(items, i)) return false;
-    }
-    return items.take(']') && items.done();
-}
-
 }  // namespace
 
 Condition condition(const int code)
@@ -228,47 +188,20 @@ Condition condition(const int code)
     }
 }
 
-bool forecast_url(char* output, std::size_t capacity, std::int32_t latitude_e6,
-                  std::int32_t longitude_e6, bool fahrenheit, int offset_minutes)
+bool current_weather_url(char* output, std::size_t capacity,
+                         std::int32_t latitude_e6, std::int32_t longitude_e6,
+                         bool fahrenheit)
 {
-    if (!output || !capacity || offset_minutes < -720 || offset_minutes > 840 ||
+    if (!output || !capacity ||
         latitude_e6 < -90000000 || latitude_e6 > 90000000 ||
         longitude_e6 < -180000000 || longitude_e6 > 180000000) return false;
-    // Etc/GMT reverses the sign. Encode '+' so it cannot become a space.
-    // No fractional Etc/GMT zones exist; use the coordinates in that case.
-    char zone[20] = "UTC";
-    if (offset_minutes % 60 != 0) {
-        std::strcpy(zone, "auto");
-    } else if (offset_minutes != 0) {
-        std::snprintf(zone, sizeof(zone), "Etc/GMT%s%d",
-                      offset_minutes > 0 ? "-" : "%2B", std::abs(offset_minutes / 60));
-    }
     const int written = std::snprintf(
         output, capacity,
         "https://api.open-meteo.com/v1/forecast?latitude=%.6f&longitude=%.6f"
         "&current=temperature_2m,weather_code,relative_humidity_2m"
-        "&daily=weather_code,temperature_2m_mean,precipitation_probability_max"
-        "&forecast_days=%u&timezone=%s&temperature_unit=%s",
-        latitude_e6 / 1e6, longitude_e6 / 1e6, static_cast<unsigned>(kForecastDays),
-        zone, fahrenheit ? "fahrenheit" : "celsius");
+        "&temperature_unit=%s",
+        latitude_e6 / 1e6, longitude_e6 / 1e6, fahrenheit ? "fahrenheit" : "celsius");
     return written > 0 && static_cast<std::size_t>(written) < capacity;
-}
-
-std::size_t forecast_slot(std::uint32_t today, std::uint32_t target)
-{
-    unsigned year = today / 10000, month = today / 100 % 100, day = today % 100;
-    if (month == 0 || month > 12 || target <= today) return 4;
-    for (std::size_t i = 0; i < 4; ++i) {
-        if (++day > month_length(year, month)) {
-            day = 1;
-            if (++month > 12) {
-                ++year;
-                month = 1;
-            }
-        }
-        if (year * 10000 + month * 100 + day == target) return i;
-    }
-    return 4;
 }
 
 const char* to_string(const ParseError error)
@@ -290,18 +223,18 @@ const char* to_string(const ParseError error)
     return "invalid_value";
 }
 
-ParseResult parse_weather_bundle(const char* json, std::size_t length)
+ParseResult parse_current_weather(const char* json, std::size_t length)
 {
     if (!json || !length) return {ParseError::invalid_argument};
     const Text root(json, length);
-    Text error, current, daily, temp, code, humidity;
+    Text error, current, temp, code, humidity;
     if (!Reader(root).member("error", error)) return {ParseError::malformed_json};
     if (error == "true") return {ParseError::api_rejected};
-    if (!Reader(root).member("current", current) || !Reader(root).member("daily", daily) ||
+    if (!Reader(root).member("current", current) ||
         !Reader(current).member("temperature_2m", temp) ||
         !Reader(current).member("weather_code", code) ||
         !Reader(current).member("relative_humidity_2m", humidity) ||
-        temp.empty() || code.empty() || daily.empty()) return {ParseError::missing_field};
+        temp.empty() || code.empty()) return {ParseError::missing_field};
 
     ParseResult result{};
     auto& obs = result.observation;
@@ -320,28 +253,6 @@ ParseResult parse_weather_bundle(const char* json, std::size_t length)
     const auto group = condition(wmo);
     std::snprintf(obs.description, sizeof(obs.description), "%s", group.description);
     std::snprintf(obs.icon, sizeof(obs.icon), "%s", group.icon);
-
-    const bool dates = daily_values(daily, "time", [&](Reader& item, std::size_t i) {
-        return date(item, obs.days[i].date) &&
-               (i == 0 || obs.days[i].date > obs.days[i - 1].date);
-    });
-    const bool codes = daily_values(daily, "weather_code", [&](Reader& item, std::size_t i) {
-        int value = 0;
-        if (!integer(item, 65535, value)) return false;
-        obs.days[i].code = static_cast<std::uint16_t>(value);
-        return true;
-    });
-    const bool means = daily_values(daily, "temperature_2m_mean", [&](Reader& item, std::size_t i) {
-        return temperature(item, obs.days[i].temperature);
-    });
-    const bool rain = daily_values(daily, "precipitation_probability_max",
-        [&](Reader& item, std::size_t i) {
-            int value = 0;
-            if (!item.literal("null") && !integer(item, 100, value)) return false;
-            obs.days[i].rain_percent = static_cast<std::uint8_t>(value);
-            return true;
-        });
-    if (!dates || !codes || !means || !rain) return {ParseError::invalid_value};
     return result;
 }
 

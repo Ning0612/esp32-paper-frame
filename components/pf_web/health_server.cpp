@@ -1040,8 +1040,6 @@ esp_err_t process_carousel_config(
             "503 Service Unavailable",
             "{\"ok\":false,\"error\":\"carousel_config_busy\"}");
     }
-    const bool timezone_changed =
-        std::strcmp(server_access_config.timezone, candidate.timezone) != 0;
     server_access_config.refresh_minutes = candidate.refresh_minutes;
     server_access_config.carousel_random = random;
     std::memcpy(
@@ -1061,10 +1059,7 @@ esp_err_t process_carousel_config(
     pf_config::parse_timezone_offset_minutes(
         candidate.timezone,
         timezone_offset_minutes);
-    if (timezone_changed) {
-        pf_weather::weather_worker().timezone_changed(
-            pf_runtime::coordinator(), timezone_offset_minutes);
-    }
+    pf_runtime::coordinator().update_timezone_offset(timezone_offset_minutes);
 
     char response[160]{};
     std::snprintf(

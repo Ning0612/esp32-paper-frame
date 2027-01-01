@@ -55,7 +55,7 @@ WebUI 全部資產（HTML／CSS／JS）都 gzip 後編進 app 韌體，不從任
 
 [![天氣與時間](docs/media/webui-weather.png)](docs/media/webui-weather.png)
 
-上圖為舊版介面。現在可在「天氣與時間」勾選「啟用天氣與預報」，選擇座標後
+上圖為舊版介面。現在可在「天氣與時間」勾選「啟用天氣」，選擇座標後
 儲存。相框會把座標送至 Open-Meteo，無需金鑰。舊版已有金鑰的裝置會自動
 沿用座標並啟用天氣。參閱[天氣設定與升級說明](docs/WEATHER.md)。
 
@@ -68,8 +68,8 @@ WebUI 全部資產（HTML／CSS／JS）都 gzip 後編進 app 韌體，不從任
 | --- | --- |
 | MVP | **功能範圍已完成**並在實機使用中。**電源方案尚未設計**——目前直接接線供電，電池／低功耗運行未評估。 |
 | 已完成 | Phase 1–8 的程式、host tests 與韌體 build 全部完成。 |
-| 已實機驗證 | Phase 2–8 的**主要**路徑都有實機證據：面板刷新與 sleep 電流、AP／STA 配網與存取邊界、browser 出圖管線、五種斷電路徑、舊版天氣四種失敗分類、OTA 端到端與 rollback fault injection，以及 Phase 7 的 DHT22、雙光敏通道與在場判定。這不代表每個 Phase 都沒有剩餘項目——見下一列。 |
-| 待驗證 | Open-Meteo 連線、設定升級與橫直向預報顯示；`SensorSettings` v1→v2 的實機遷移與啟用但未接線通道的浮接讀值；presence 返回重畫、DHCP 續約後的位址重畫與 welcome 刷新失敗重試；AP grace 的 presence 例外；NVS 滿導致 `pf_config` 開啟失敗。 |
+| 已實機驗證 | Phase 2–8 的**主要**路徑都有實機證據：面板刷新與 sleep 電流、AP／STA 配網與存取邊界、browser 出圖管線、五種斷電路徑、先前多日版的 Open-Meteo 連線、舊版天氣四種失敗分類、OTA 端到端與 rollback fault injection，以及 Phase 7 的 DHT22、雙光敏通道與在場判定。這不代表每個 Phase 都沒有剩餘項目——見下一列。 |
+| 待驗證 | 天氣設定升級與儲存、停用、斷線快取及單列版橫直向顯示；`SensorSettings` v1→v2 的實機遷移與啟用但未接線通道的浮接讀值；presence 返回重畫、DHCP 續約後的位址重畫與 welcome 刷新失敗重試；AP grace 的 presence 例外；NVS 滿導致 `pf_config` 開啟失敗。 |
 | 待決定 | production security profile（Secure Boot／Flash Encryption）與 MVP 以外的 P1 功能尚未納入開發。 |
 
 2026-08-23 修掉兩個互相關聯的缺陷：刷新完成但面板 sleep 失敗時，結果讀起來
@@ -101,7 +101,7 @@ gate 已關閉**——[release checklist](docs/RELEASE_CHECKLIST.md) 的手動 o
   PBKDF2 10,000 iterations、session 與 CSRF 保護（已驗證：存取邊界與認證邊界）
 - **OTA 更新與 rollback**：以 GitHub Releases 為來源，A/B 分區與 rollback
   確認機制（已驗證：端到端更新與 rollback fault injection）
-- **天氣資訊**：顯示目前天氣與未來四天的圖示、日均溫和最高降雨機率（待實機驗證）
+- **天氣資訊**：沿用原本單列版面，顯示 Open-Meteo 目前天氣圖示與室外溫度
 - **可選環境感測**：DHT22 溫溼度與兩個獨立的光敏電阻通道。兩顆都低於各自
   threshold 才判定為暗、任一顆見光就喚醒；含移動平均濾波、離席／返回防抖與
   離席白屏（已驗證：讀值、拔除降級、雙通道校正、AND 語意與 180／30 秒防抖計時）
@@ -213,7 +213,7 @@ GPIO4 已給 BUSY 不得再作 ADC。
   全刷約 31 秒，每次刷新後面板進入 sleep。31 秒是 E6 面板的物理特性，不是
   可調優的軟體延遲。
 - 未啟用 Secure Boot 與 Flash Encryption，僅適用於可信任 LAN 或裝置自身的 AP。
-- 新版天氣取用與狀態列顯示仍待實機驗證（見上方目前狀態）。
+- 天氣只取用目前資料，不下載每日預報。
 - 真實裝置測試資料、裝置識別資訊與執行期 imagefs 不屬於公開 repository 內容。
 
 ## 開發基線

@@ -376,37 +376,6 @@ void test_stale_indoor_draws_marker_that_fresh_indoor_does_not()
     TEST_ASSERT_TRUE(view_has_color(stale_view, Color::red));
 }
 
-void test_four_forecasts_have_distinct_slots_in_both_orientations()
-{
-    for (const auto width : {480U, 800U}) {
-        StatusBuffer buffer = make_white_buffer();
-        PackedFramebufferView view{buffer.data(), buffer.size(), width, 40U};
-        StatusBarContent content{};
-        content.weather_available = true;
-        content.indoor_available = true;
-        content.weather_stale = content.indoor_stale = true;
-        content.forecast_count = 4;
-        for (auto& day : content.forecast) {
-            day.icon = pf_display::WeatherIconId::rain;
-            day.temperature = -10;
-            day.rain_percent = 100;
-        }
-        TEST_ASSERT_TRUE(pf_display::render_status_bar(content, view));
-        TEST_ASSERT_TRUE(view_has_color(view, Color::red));
-        const auto slot = width / 8U;
-        for (unsigned i = 0; i < 4; ++i) {
-            const auto x = width / 2U + i * slot;
-            TEST_ASSERT_TRUE(region_has_non_white(view, x, x + slot / 2, 0, 40));
-            TEST_ASSERT_TRUE(region_has_non_white(view, x + slot / 2, x + slot, 0, 20));
-            TEST_ASSERT_TRUE(region_has_non_white(view, x + slot / 2, x + slot, 20, 40));
-        }
-        content.forecast[0] = {};
-        TEST_ASSERT_TRUE(pf_display::render_status_bar(content, view));
-        TEST_ASSERT_FALSE(region_has_non_white(view, 4 * slot, 5 * slot, 0, 40));
-        TEST_ASSERT_TRUE(region_has_non_white(view, 5 * slot, 6 * slot, 0, 40));
-    }
-}
-
 void test_render_status_bar_rejects_invalid_view()
 {
     PackedFramebufferView invalid_view{nullptr, 0U, 0U, 0U};
@@ -431,7 +400,6 @@ int main(int, char**)
     RUN_TEST(test_portrait_long_content_falls_back_without_overlapping_groups);
     RUN_TEST(test_stale_weather_draws_marker_that_fresh_weather_does_not);
     RUN_TEST(test_stale_indoor_draws_marker_that_fresh_indoor_does_not);
-    RUN_TEST(test_four_forecasts_have_distinct_slots_in_both_orientations);
     RUN_TEST(test_render_status_bar_rejects_invalid_view);
     return UNITY_END();
 }

@@ -34,7 +34,7 @@ security profile 與 MVP 以外功能的產品決策。
 | Phase 3 provisioning／auth／WebUI | AP／STA、portal、sync auth／CSRF、管理 shell 與 Dashboard 已完成程式、host/build、STA smoke；2026-08-25 新增繁體中文／英文語言切換，已完成程式並實機驗證（6 個 view × 兩種語言） | [Auth](AUTHENTICATION.md)、[WebUI](WEBUI.md) |
 | Phase 4 PFR1 | format、validator、browser pipeline、quantizer、packer 與 host tests 已完成 | [PFR1](formats/PFR1.md) |
 | Phase 5 storage／catalog／carousel | partition、transaction、catalog、image API 與 runtime 接線已完成 | [Storage](STORAGE.md) |
-| Phase 6 weather | Open-Meteo 取用、設定與四天預報已完成 host 測試及建置，待實機驗證 | [Weather](WEATHER.md) |
+| Phase 6 weather | 使用 Open-Meteo 目前天氣，恢復原有單列狀態列。先前多日版已有實機連線證據 | [Weather](WEATHER.md) |
 | Phase 7 sensors／presence | optional sensor contract、driver、filter、debounce 與 WebUI schema 已完成；2026-08-23 擴充為兩個獨立光敏通道（兩顆都暗才判定為暗）並完成接線與主要實機驗證 | [ADR-0018](adr/0018-dual-photoresistor-channels.md)、[歷史 Implementation Plan](archive/IMPLEMENTATION_PLAN.md) |
 | Phase 8 diagnostics／OTA | diagnostics、System UI、OTA worker 與 release checklist 已完成程式；實機 release gate 未關閉 | [OTA ADR](adr/0008-ota-github-releases-and-rollback.md) |
 | 認證 | PBKDF2 10,000 iterations、同步登入、session／CSRF contract 已決定 | [ADR-0007](adr/0007-auth-pbkdf2-iterations-and-sync-login.md) |
@@ -46,7 +46,7 @@ security profile 與 MVP 以外功能的產品決策。
 
 | 領域 | 尚未閉環的實機證據 |
 | --- | --- |
-| Phase 6 weather | Open-Meteo 連線、舊版設定升級、停用與橫直向預報顯示。歷史四種錯誤分類僅適用於舊版服務 |
+| Phase 6 weather | 舊設定各欄位保留、v3 儲存、停用與斷線快取。單列版仍需分別驗證橫向與直向。歷史四種錯誤分類僅適用於舊版服務 |
 | Phase 7 sensors | 剩 `SensorSettings` v1→v2 遷移的實機路徑，以及**啟用但實體未接線**的通道會讀到什麼（浮接 ADC）；兩顆都接線、以及只接一顆並正確停用另一顆的行為，均已於 2026-08-23 實機閉環 |
 | Welcome／重繪生命週期 | presence 返回時的 welcome 重畫、DHCP 續約後的位址重畫、welcome 刷新失敗後的 30 秒短重試（見 [ADR-0015](adr/0015-first-image-waits-for-ntp-and-weather.md)） |
 | AP grace policy | presence 例外（需感測器） |
